@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from sprsun_monitor.config import ScanRange
 from sprsun_monitor.discovery.diff import LiveDiffEngine
 from sprsun_monitor.discovery.scanner import ScanOptions
 from sprsun_monitor.modbus.replay import MockCarelTransport
 from sprsun_monitor.modbus.types import FunctionCode
-from sprsun_monitor.registers.loader import load_register_map
-
-_STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+from sprsun_monitor.registers.schema import RegisterMap
 
 
-def test_live_diff_detects_negative_temp_and_respects_ignore() -> None:
-    reg_map = load_register_map(_STARTER_MAP)
+def test_live_diff_detects_negative_temp_and_respects_ignore(
+    mock_register_map: RegisterMap,
+) -> None:
     mock = MockCarelTransport()
 
     with mock:
@@ -23,7 +20,7 @@ def test_live_diff_detects_negative_temp_and_respects_ignore() -> None:
             mock,
             [ScanRange(fc=FunctionCode.HOLDING_REGISTERS, start=0, end=50)],
             scan_options=ScanOptions(block_size=10),
-            register_map=reg_map,
+            register_map=mock_register_map,
             ignore_addresses={(FunctionCode.HOLDING_REGISTERS, 20)},  # ignore compressor_freq
         )
         baseline = engine.capture_baseline()

@@ -8,13 +8,14 @@ from sprsun_monitor.discovery.reader import RegisterReader
 from sprsun_monitor.modbus.replay import MockCarelTransport, ReplayTransport
 from sprsun_monitor.recording.format import TargetInfo
 from sprsun_monitor.recording.recorder import JsonlReader, JsonlRecorder, RecordingTransport
-from sprsun_monitor.registers.loader import load_register_map
-
-_STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+from sprsun_monitor.registers.schema import RegisterMap
 
 
-def test_record_and_replay_roundtrip_with_metadata(tmp_path: Path) -> None:
-    reg_map = load_register_map(_STARTER_MAP)
+def test_record_and_replay_roundtrip_with_metadata(
+    tmp_path: Path,
+    mock_register_map: RegisterMap,
+) -> None:
+    reg_map = mock_register_map
     dump_file = tmp_path / "session.jsonl"
     target = TargetInfo(
         host="mock",
@@ -30,7 +31,7 @@ def test_record_and_replay_roundtrip_with_metadata(tmp_path: Path) -> None:
             target,
             note="DHW heating check",
             panel_readings={"supply_c": "38.5", "power_kw": "1.9"},
-            registers_map=str(_STARTER_MAP),
+            registers_map="mock_registers.yaml",
         ) as recorder,
         MockCarelTransport() as mock,
     ):
@@ -57,8 +58,11 @@ def test_record_and_replay_roundtrip_with_metadata(tmp_path: Path) -> None:
         assert supply_c1.value == 38.7
 
 
-def test_reader_tolerates_interrupted_recording_without_footer(tmp_path: Path) -> None:
-    reg_map = load_register_map(_STARTER_MAP)
+def test_reader_tolerates_interrupted_recording_without_footer(
+    tmp_path: Path,
+    mock_register_map: RegisterMap,
+) -> None:
+    reg_map = mock_register_map
     dump_file = tmp_path / "interrupted.jsonl"
     target = TargetInfo(host="mock", port=0, unit_id=1, framer="tcp", transport_kind="mock")
 

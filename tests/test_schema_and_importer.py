@@ -15,11 +15,29 @@ from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
 _STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
 
 
-def test_starter_registers_yaml_validates_and_all_unverified() -> None:
+def test_starter_registers_yaml_validates_and_has_no_mismatched_seed_199_211() -> None:
     reg_map = load_register_map(_STARTER_MAP)
     assert reg_map.schema_version == 1
-    assert len(reg_map.registers) >= 15
-    assert all(not r.verified for r in reg_map.registers)
+    mismatched_keys = {
+        "ac_constant_temp_diff",
+        "wt_constant_temp_diff",
+        "hot_water_setpoint",
+        "cooling_setpoint",
+        "heating_setpoint",
+        "wt_temp_calibration_f44",
+        "inlet_temp_calibration_f45",
+        "outlet_temp_calibration_f46",
+        "wt_temp_offset_setpoint_f49",
+        "suction_superheat",
+    }
+    present_keys = {r.key for r in reg_map.registers}
+    assert not (present_keys & mismatched_keys)
+    fc3_199_211 = [
+        r
+        for r in reg_map.registers
+        if r.fc == FunctionCode.HOLDING_REGISTERS and 199 <= r.address <= 211
+    ]
+    assert not fc3_199_211
 
 
 def test_schema_rejects_duplicate_keys_and_32bit_overlap() -> None:
