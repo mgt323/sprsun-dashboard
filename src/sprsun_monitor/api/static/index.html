@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sprsun Heat Pump Monitor</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <h1 class="brand-title" id="device-title">Sprsun Heat Pump Monitor</h1>
+        <p class="brand-sub" id="device-subtitle">Loading metadata…</p>
+      </div>
+      <div class="status-cluster">
+        <span class="pill pill-muted" id="status-pill" title="Latest telemetry sample age">Connecting…</span>
+        <span class="pill pill-muted" id="tz-pill" title="Display timezone">UTC</span>
+      </div>
+    </div>
+
+    <div class="controls-bar" role="toolbar" aria-label="Dashboard controls">
+      <div class="control-group" role="group" aria-label="Time window presets" id="preset-group">
+        <button type="button" class="btn-seg" data-preset="6h">6h</button>
+        <button type="button" class="btn-seg is-active" data-preset="24h">24h</button>
+        <button type="button" class="btn-seg" data-preset="7d">7d</button>
+        <button type="button" class="btn-seg" data-preset="30d">30d</button>
+        <button type="button" class="btn-seg" data-preset="90d">90d</button>
+        <button type="button" class="btn-seg" data-preset="season">Season</button>
+      </div>
+
+      <form class="custom-range" id="custom-range-form" aria-label="Custom time range">
+        <label class="sr-only" for="custom-start">Start time</label>
+        <input type="datetime-local" id="custom-start" class="input-dt" title="Custom start (local display TZ)">
+        <span class="range-sep">→</span>
+        <label class="sr-only" for="custom-end">End time</label>
+        <input type="datetime-local" id="custom-end" class="input-dt" title="Custom end (local display TZ)">
+        <button type="submit" class="btn-outline" id="apply-custom-btn">Apply</button>
+      </form>
+
+      <div class="control-group" role="group" aria-label="Compressor power model" id="model-group">
+        <button type="button" class="btn-seg is-active" data-model="vi" title="3-phase V×I×PF model">VI</button>
+        <button type="button" class="btn-seg" data-model="direct" title="Inverter 0.1 kW direct power model">Direct</button>
+      </div>
+
+      <div class="control-actions">
+        <button type="button" class="btn-outline" id="pause-btn" aria-pressed="false" title="Pause 25s auto-refresh">Pause</button>
+        <button type="button" class="btn-outline" id="refresh-btn" title="Refresh active view">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <div class="banner is-hidden" id="error-banner" role="alert" aria-live="polite">
+      <span id="error-banner-text"></span>
+      <button type="button" class="banner-close" id="error-banner-close" aria-label="Dismiss message">×</button>
+    </div>
+
+    <section class="kpi-strip" id="kpi-strip" aria-label="Live heat pump snapshot">
+      <article class="kpi-card" id="kpi-hydraulics">
+        <div class="kpi-label">CO Water Loop (B2 / B1)</div>
+        <div class="kpi-primary" id="kpi-b2-b1">—</div>
+        <div class="kpi-sub" id="kpi-delta-t">ΔT: —</div>
+      </article>
+
+      <article class="kpi-card" id="kpi-dhw">
+        <div class="kpi-label">DHW Tank (B8) &amp; Bleed</div>
+        <div class="kpi-primary" id="kpi-b8">—</div>
+        <div class="kpi-sub" id="kpi-b8-minus-b2">B8 − B2: —</div>
+      </article>
+
+      <article class="kpi-card" id="kpi-outdoor">
+        <div class="kpi-label">Outdoor &amp; Coil (B3 / B9)</div>
+        <div class="kpi-primary" id="kpi-b3">—</div>
+        <div class="kpi-sub" id="kpi-b9">Coil B9: —</div>
+      </article>
+
+      <article class="kpi-card" id="kpi-refrigerant">
+        <div class="kpi-label">Refrigerant (B4 / B5 / B6 / B7)</div>
+        <div class="kpi-primary" id="kpi-b4-b5">—</div>
+        <div class="kpi-sub" id="kpi-b6-b7">P: —</div>
+      </article>
+
+      <article class="kpi-card" id="kpi-power">
+        <div class="kpi-label">Instantaneous Power <span class="badge" id="kpi-model-badge">VI</span></div>
+        <div class="kpi-primary" id="kpi-total-w">—</div>
+        <div class="kpi-sub" id="kpi-power-breakdown">Comp: — • Fan: — • Pump: —</div>
+      </article>
+
+      <article class="kpi-card" id="kpi-actuators">
+        <div class="kpi-label">Actuators &amp; Heaters</div>
+        <div class="kpi-primary" id="kpi-comp-rps">—</div>
+        <div class="kpi-sub" id="kpi-fan-pump-heaters">Fan: — • Pump: —</div>
+      </article>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview">Overview</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy">Energy</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling">Fouling ΔT</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics">Diagnostics &amp; System</button>
+    </nav>
+
+    <!-- Tab 1: Overview -->
+    <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Hydraulics &amp; Temperatures</h2>
+            <p class="panel-note">B1–B3, B8–B9, ΔT (B2 − B1), and active-circulation DHW bleed (B8 − B2 &gt; 0.5 °C while pump ON)</p>
+          </div>
+          <div class="panel-tools">
+            <span class="badge" id="telemetry-res-badge">raw</span>
+            <label class="inline-select">
+              <span>Res</span>
+              <select id="telemetry-res-select" aria-label="Telemetry resolution">
+                <option value="auto" selected>Auto</option>
+                <option value="raw">Raw</option>
+                <option value="5m">5m</option>
+                <option value="15m">15m</option>
+                <option value="1h">1h</option>
+                <option value="1d">1d</option>
+              </select>
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" id="toggle-refrigerant">
+              <span>Refrigerant &amp; B6/B7</span>
+            </label>
+          </div>
+        </div>
+        <div class="chart-box chart-tall" id="chart-temps"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Electrical Power &amp; Modulation</h2>
+            <p class="panel-note">Stacked virtual component power (W) with compressor speed (rps) and candidate status overlay (raw)</p>
+          </div>
+          <div class="panel-tools">
+            <span class="badge badge-candidate" id="candidate-overlay-badge">FC03@217 candidate</span>
+          </div>
+        </div>
+        <div class="chart-box" id="chart-power"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>FC02 Discrete Inputs &amp; Relays</h2>
+            <p class="panel-note" id="relays-subtitle">Stepped 0/1 timelines on 6h/24h; per-bucket duty cycle (%) with any-active indicators on 7d+</p>
+          </div>
+          <div class="panel-tools">
+            <span class="badge" id="relays-mode-badge">stepped</span>
+            <label class="inline-check">
+              <input type="checkbox" id="toggle-hide-constant">
+              <span>Hide constant bits</span>
+            </label>
+          </div>
+        </div>
+        <div class="chart-box chart-relays" id="chart-relays"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Energy -->
+    <section class="tab-panel is-hidden" id="panel-energy" role="tabpanel" aria-labelledby="tab-energy">
+      <div class="summary-row" id="energy-summary-row">
+        <div class="mini-stat"><span class="mini-label">Total Energy</span><strong id="en-total">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Compressor</span><strong id="en-comp">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Fan + Pump</span><strong id="en-aux">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Heaters + Standby</span><strong id="en-heat-stby">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Coverage</span><strong id="en-coverage">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Comp Run / Gaps</span><strong id="en-run-gaps">—</strong></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Electrical Energy Breakdown (kWh)</h2>
+            <p class="panel-note">Pre-integrated trapezoidal basis columns evaluated against active calibration; 1d buckets aligned to local display timezone</p>
+          </div>
+          <div class="panel-tools">
+            <label class="inline-select">
+              <span>Bucket</span>
+              <select id="energy-bucket-select" aria-label="Energy aggregation bucket">
+                <option value="auto" selected>Auto</option>
+                <option value="15m">15m</option>
+                <option value="1h">1h</option>
+                <option value="1d">1d</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="chart-box chart-tall" id="chart-energy"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Fouling ΔT -->
+    <section class="tab-panel is-hidden" id="panel-fouling" role="tabpanel" aria-labelledby="tab-fouling">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Seasonal Plate Heat Exchanger Fouling Watchpoint (Daily Median ΔT)</h2>
+            <p class="panel-note">Steady-state heating filter (comp &gt; 0, V &gt; 0, pump &gt; 0, outdoor fan &gt; 0, B2 &gt; B1, B2 ≥ B8 − 0.5 °C) at constant Speed 3 flow, segmented by calibrated AC kW bands</p>
+          </div>
+          <div class="panel-tools">
+            <label class="inline-select">
+              <span>Min samples</span>
+              <input type="number" id="fouling-min-samples" min="1" max="500" value="10" class="input-num">
+            </label>
+          </div>
+        </div>
+        <div class="chart-box chart-tall" id="chart-fouling"></div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Diagnostics & System -->
+    <section class="tab-panel is-hidden" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics">
+      <div class="summary-row" id="diag-summary-row">
+        <div class="mini-stat"><span class="mini-label">Fast OK Rate</span><strong id="diag-fast-ok">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Fast p50 / p95 / Max</span><strong id="diag-fast-lat">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Fast Retries / Errors</span><strong id="diag-fast-err">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Slow OK Rate</span><strong id="diag-slow-ok">—</strong></div>
+        <div class="mini-stat"><span class="mini-label">Slow p50 / Max</span><strong id="diag-slow-lat">—</strong></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Elfin-EW11 Poll Latency &amp; Retries (Fast Tier)</h2>
+            <p class="panel-note">Average and max cycle RTT (ms) with recovered retries and failed cycles</p>
+          </div>
+          <div class="panel-tools">
+            <span class="badge" id="diag-bucket-badge">1h</span>
+          </div>
+        </div>
+        <div class="chart-box" id="chart-diagnostics"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Recent Poll Errors &amp; Retries</h2>
+            <p class="panel-note">Latest fast/slow cycles with failures, errors, or recovered retries in the selected window</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="table-errors">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Tier</th>
+                <th>Status</th>
+                <th>Latency</th>
+                <th>Retries</th>
+                <th>Errors</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Slow-Tier Configuration Snapshots</h2>
+            <p class="panel-note">Startup, diff-triggered change, and 24 h audit snapshots enriched from config/registers.yaml</p>
+          </div>
+          <div class="panel-tools">
+            <label class="inline-select">
+              <span>Reason</span>
+              <select id="snapshot-reason-select" aria-label="Filter snapshot reason">
+                <option value="">All</option>
+                <option value="changed">Changed</option>
+                <option value="startup">Startup</option>
+                <option value="audit">Audit</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="table-snapshots">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Reason</th>
+                <th>Latency</th>
+                <th>Changes (Old → New)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Active Power Calibration (Read-Only)</h2>
+            <p class="panel-note" id="calibration-meta">Retroactive virtual power constants from power_calibration</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="table-calibration">
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Value</th>
+                <th>Parameter</th>
+                <th>Value</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/vendor/echarts.min.js?v=5.6.0"></script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
