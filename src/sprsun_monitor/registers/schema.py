@@ -79,6 +79,7 @@ class DeviceMetadata(BaseModel):
 
     model: str = "Sprsun Select CGK-025V3L"
     controller: str = "Carel"
+    firmware: str | None = None
     default_unit_id: int = Field(default=1, ge=1, le=247)
     address_base: Literal[0, 1] = 0
 

@@ -2,15 +2,515 @@ schema_version: 1
 device:
   model: Sprsun Select CGK-025V3L
   controller: Carel
+  firmware: "2325"
   default_unit_id: 1
   address_base: 0
 
-# Cleared after auditing against live dumps (dumps/full_fc3_probe.jsonl and
-# dumps/live_diff_fc3_188-490.jsonl):
-# - The community `remcovn/ha-sprsun-modbus` CSV uses a different Carel firmware map.
-# - On this CGK-025V3L controller, FC03 0..50 hold settings/parameters (not live telemetry),
-#   while FC03 199..211 are live working variables that decay/reset on compressor stop
-#   (not setpoints/calibrations), and FC03 385..442 were zeros or mismatched limits.
-#
-# Add entries here ONLY as they are verified against the physical panel (set verified: true).
-registers: []
+registers:
+  # =========================================================================
+  # Verified Controller RTC (FC03 182..187)
+  # =========================================================================
+  - key: rtc_year
+    name: Controller RTC Year
+    fc: 3
+    address: 182
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: rtc_month
+    name: Controller RTC Month
+    fc: 3
+    address: 183
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: rtc_day
+    name: Controller RTC Day
+    fc: 3
+    address: 184
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: rtc_hour
+    name: Controller RTC Hour
+    fc: 3
+    address: 185
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: rtc_minute
+    name: Controller RTC Minute
+    fc: 3
+    address: 186
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: rtc_weekday
+    name: Controller RTC Weekday
+    fc: 3
+    address: 187
+    data_type: uint16
+    scale: 1.0
+    group: rtc
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  # =========================================================================
+  # Verified Active Telemetry — Probes, Actuators & BLDC (FC03 188..206, 211)
+  # =========================================================================
+  - key: inlet_temp
+    name: Inlet Water Temperature (B1)
+    fc: 3
+    address: 188
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: outlet_temp
+    name: Outlet Water Temperature (B2)
+    fc: 3
+    address: 189
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: outdoor_temp
+    name: Outdoor Ambient Temperature (B3)
+    fc: 3
+    address: 190
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: medium
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: discharge_gas_temp
+    name: Discharge Gas Temperature (B4)
+    fc: 3
+    address: 191
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: suction_gas_temp
+    name: Suction Gas Temperature (B5)
+    fc: 3
+    address: 192
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: discharge_pressure
+    name: Discharge Pressure (B6)
+    fc: 3
+    address: 193
+    data_type: int16
+    scale: 0.1
+    unit: bar
+    group: pressures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: suction_pressure
+    name: Suction Pressure (B7)
+    fc: 3
+    address: 194
+    data_type: int16
+    scale: 0.1
+    unit: bar
+    group: pressures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: hot_water_temp
+    name: Hot Water Tank Temperature (B8)
+    fc: 3
+    address: 195
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: medium
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: coil_temp
+    name: Outdoor Coil Temperature (B9)
+    fc: 3
+    address: 196
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: fan_output_pct
+    name: Fan Output (Y1)
+    fc: 3
+    address: 197
+    data_type: uint16
+    scale: 0.1
+    unit: "%"
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: pump_output_pct
+    name: Circulation Pump Output (Y3)
+    fc: 3
+    address: 198
+    data_type: uint16
+    scale: 0.1
+    unit: "%"
+    group: hydraulics
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: dc_fan1_output_rpm
+    name: DC Fan 1 Output Speed (Sm11)
+    fc: 3
+    address: 199
+    data_type: uint16
+    scale: 1.0
+    unit: rpm
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: dc_fan1_feedback_rpm
+    name: DC Fan 1 Feedback Speed (Sm11)
+    fc: 3
+    address: 200
+    data_type: uint16
+    scale: 1.0
+    unit: rpm
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: dc_fan2_output_rpm
+    name: DC Fan 2 Output Speed (Sm12)
+    fc: 3
+    address: 201
+    data_type: uint16
+    scale: 1.0
+    unit: rpm
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: dc_fan2_feedback_rpm
+    name: DC Fan 2 Feedback Speed (Sm12)
+    fc: 3
+    address: 202
+    data_type: uint16
+    scale: 1.0
+    unit: rpm
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: compressor_required_capacity_pct
+    name: Compressor Required Capacity (Comp BLDC)
+    fc: 3
+    address: 203
+    data_type: uint16
+    scale: 0.1
+    unit: "%"
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: compressor_actual_capacity_pct
+    name: Compressor Actual Capacity (Comp BLDC)
+    fc: 3
+    address: 204
+    data_type: uint16
+    scale: 0.1
+    unit: "%"
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: compressor_actual_speed_rps
+    name: Compressor Actual Speed (Comp BLDC)
+    fc: 3
+    address: 205
+    data_type: uint16
+    scale: 0.1
+    unit: rps
+    group: compressor_fan
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: evaporation_temp
+    name: Evaporation Temperature
+    fc: 3
+    address: 206
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+    notes: Matches R32 saturation for B7 and satisfies 192 - 206 = 211.
+
+  - key: suction_superheat
+    name: Suction Superheat
+    fc: 3
+    address: 211
+    data_type: int16
+    scale: 0.1
+    unit: K
+    group: temperatures
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+    notes: Exact B5 (suction_gas_temp) - evaporation_temp.
+
+  # =========================================================================
+  # Verified Firmware / Static Metadata (FC03 325..329)
+  # =========================================================================
+  - key: fw_code_1
+    name: Firmware Code 1
+    fc: 3
+    address: 325
+    data_type: uint16
+    scale: 1.0
+    group: metadata
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: fw_code_2
+    name: Firmware Code 2
+    fc: 3
+    address: 326
+    data_type: uint16
+    scale: 1.0
+    group: metadata
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: fw_code_3
+    name: Firmware Code 3
+    fc: 3
+    address: 327
+    data_type: uint16
+    scale: 1.0
+    group: metadata
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: fw_version
+    name: Firmware Version
+    fc: 3
+    address: 328
+    data_type: uint16
+    scale: 1.0
+    group: metadata
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+    notes: Reported as 2325 on Sprsun Select CGK-025V3L.
+
+  - key: fw_subversion
+    name: Firmware Subversion
+    fc: 3
+    address: 329
+    data_type: uint16
+    scale: 1.0
+    group: metadata
+    poll_tier: slow
+    verified: true
+    source: panel-verified-fw2325
+
+  # =========================================================================
+  # Verified Power+ Inverter Telemetry (FC03 333..335)
+  # =========================================================================
+  - key: motor_power_kw
+    name: Power+ Motor Power
+    fc: 3
+    address: 333
+    data_type: uint16
+    scale: 0.1
+    unit: kW
+    group: power_inverter
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: motor_voltage_v
+    name: Power+ Motor Voltage
+    fc: 3
+    address: 334
+    data_type: uint16
+    scale: 1.0
+    unit: V
+    group: power_inverter
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+
+  - key: motor_current_a
+    name: Power+ Motor Current
+    fc: 3
+    address: 335
+    data_type: uint16
+    scale: 0.1
+    unit: A
+    group: power_inverter
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+    notes: "~0.2 A sensor offset at idle."
+
+  # =========================================================================
+  # Unverified Candidates for Further Observation (verified: false)
+  # =========================================================================
+  - key: unknown_eev_or_ctrl_207
+    name: Unknown EEV / Control 207 (Candidate)
+    fc: 3
+    address: 207
+    data_type: uint16
+    scale: 1.0
+    group: candidates
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: Spikes on compressor stop then drops to 0.
+
+  - key: drive_temp_candidate
+    name: Power+ Drive Temperature (Candidate)
+    fc: 3
+    address: 208
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: candidates
+    poll_tier: medium
+    verified: false
+    source: live-diff-candidate
+    notes: "Likely Power+ Drive temp [114]."
+
+  - key: unit_status_candidate
+    name: Unit Status (Candidate)
+    fc: 3
+    address: 217
+    data_type: uint16
+    scale: 1.0
+    group: candidates
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: unknown_eev_or_ctrl_309
+    name: Unknown EEV / Control 309 (Candidate)
+    fc: 3
+    address: 309
+    data_type: uint16
+    scale: 1.0
+    group: candidates
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: Correlated with FC03@207.
+
+  - key: di_status_6_run_candidate
+    name: DI Status 6 Run (Candidate)
+    fc: 2
+    address: 6
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 when running, 0 when idle.
+
+  - key: di_status_10_idle_candidate
+    name: DI Status 10 Idle (Candidate)
+    fc: 2
+    address: 10
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 0 when running, 1 when idle.
+
+  - key: di_status_179_candidate
+    name: DI Status 179 (Candidate)
+    fc: 2
+    address: 179
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 when running, 0 when idle.
+
+  - key: di_status_180_candidate
+    name: DI Status 180 (Candidate)
+    fc: 2
+    address: 180
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 when running, 0 when idle.

@@ -15,9 +15,26 @@ from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
 _STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
 
 
-def test_starter_registers_yaml_validates_and_has_no_mismatched_seed_199_211() -> None:
+def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
     reg_map = load_register_map(_STARTER_MAP)
     assert reg_map.schema_version == 1
+    assert reg_map.device.firmware == "2325"
+
+    verified = [r for r in reg_map.registers if r.verified]
+    unverified = [r for r in reg_map.registers if not r.verified]
+    assert len(verified) == 34
+    assert len(unverified) == 8
+
+    # Ensure key verified telemetry and metadata entries exist with expected scales.
+    assert reg_map.by_key("inlet_temp") is not None
+    assert reg_map.by_key("evaporation_temp") is not None
+    assert reg_map.by_key("suction_superheat") is not None
+    assert reg_map.by_key("fw_version") is not None
+    assert reg_map.by_key("motor_power_kw") is not None
+    assert reg_map.by_key("motor_current_a") is not None
+    assert reg_map.by_key("di_status_6_run_candidate") is not None
+
+    # Ensure previously removed mismatched community seed keys remain absent.
     mismatched_keys = {
         "ac_constant_temp_diff",
         "wt_constant_temp_diff",
@@ -28,16 +45,9 @@ def test_starter_registers_yaml_validates_and_has_no_mismatched_seed_199_211() -
         "inlet_temp_calibration_f45",
         "outlet_temp_calibration_f46",
         "wt_temp_offset_setpoint_f49",
-        "suction_superheat",
     }
     present_keys = {r.key for r in reg_map.registers}
     assert not (present_keys & mismatched_keys)
-    fc3_199_211 = [
-        r
-        for r in reg_map.registers
-        if r.fc == FunctionCode.HOLDING_REGISTERS and 199 <= r.address <= 211
-    ]
-    assert not fc3_199_211
 
 
 def test_schema_rejects_duplicate_keys_and_32bit_overlap() -> None:
