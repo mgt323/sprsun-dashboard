@@ -8,7 +8,7 @@ device:
 
 registers:
   # =========================================================================
-  # Verified Controller RTC (FC03 182..187)
+  # Frozen Controller Timestamp Buffer (FC03 182..187 — unverified)
   # =========================================================================
   - key: rtc_year
     name: Controller RTC Year
@@ -18,8 +18,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   - key: rtc_month
     name: Controller RTC Month
@@ -29,8 +30,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   - key: rtc_day
     name: Controller RTC Day
@@ -40,8 +42,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   - key: rtc_hour
     name: Controller RTC Hour
@@ -51,8 +54,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   - key: rtc_minute
     name: Controller RTC Minute
@@ -62,8 +66,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   - key: rtc_weekday
     name: Controller RTC Weekday
@@ -73,8 +78,9 @@ registers:
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: true
+    verified: false
     source: panel-verified-fw2325
+    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
 
   # =========================================================================
   # Verified Active Telemetry — Probes, Actuators & BLDC (FC03 188..206, 211)
@@ -111,7 +117,7 @@ registers:
     scale: 0.1
     unit: "°C"
     group: temperatures
-    poll_tier: medium
+    poll_tier: fast
     verified: true
     source: panel-verified-fw2325
 
@@ -171,7 +177,7 @@ registers:
     scale: 0.1
     unit: "°C"
     group: temperatures
-    poll_tier: medium
+    poll_tier: fast
     verified: true
     source: panel-verified-fw2325
 
@@ -443,7 +449,7 @@ registers:
     scale: 0.1
     unit: "°C"
     group: candidates
-    poll_tier: medium
+    poll_tier: fast
     verified: false
     source: live-diff-candidate
     notes: "Likely Power+ Drive temp [114]."
@@ -613,3 +619,39 @@ registers:
     verified: false
     source: live-diff-candidate
     notes: 1 when running, 0 when idle.
+
+raw_blocks:
+  - key: raw_fc02_io_0_14
+    fc: 2
+    start: 0
+    count: 15
+    poll_tier: fast
+    purpose: Raw DI/DO bitmask covering Id1..Id5 and D02..D09 candidates
+
+  - key: raw_fc02_status_178_186
+    fc: 2
+    start: 178
+    count: 9
+    poll_tier: fast
+    purpose: Raw status discrete inputs bitmask including run candidates 179..180
+
+  - key: raw_fc03_config_0_50
+    fc: 3
+    start: 0
+    count: 51
+    poll_tier: slow
+    purpose: Configuration and setpoint holding registers snapshot
+
+  - key: raw_fc03_fw_325_329
+    fc: 3
+    start: 325
+    count: 5
+    poll_tier: slow
+    purpose: Firmware identification holding registers snapshot
+
+  - key: raw_fc01_coils_0_59
+    fc: 1
+    start: 0
+    count: 60
+    poll_tier: slow
+    purpose: Control coils and settings snapshot

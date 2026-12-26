@@ -28,5 +28,11 @@ def save_register_map(register_map: RegisterMap, path: Path) -> None:
             reg["enum_values"] = {int(k): v for k, v in reg["enum_values"].items()}
         if "bit_fields" in reg and isinstance(reg["bit_fields"], dict):
             reg["bit_fields"] = {int(k): v for k, v in reg["bit_fields"].items()}
+    if payload.get("raw_blocks"):
+        for block in payload["raw_blocks"]:
+            if "fc" in block:
+                block["fc"] = int(block["fc"])
+    else:
+        payload.pop("raw_blocks", None)
     text = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, width=100)
     path.write_text(text, encoding="utf-8", newline="\n")

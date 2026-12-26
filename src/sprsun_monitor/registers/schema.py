@@ -46,6 +46,19 @@ _FC_ALIASES: dict[str, FunctionCode] = {
 }
 
 
+def parse_fc(value: object) -> FunctionCode:
+    """Parse a read-only Modbus function code (FC01-FC04) from enum, int, or alias string."""
+    if isinstance(value, FunctionCode):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return FunctionCode(value)
+    if isinstance(value, str):
+        norm = value.strip().lower().replace("-", "_").replace(" ", "_")
+        if norm in _FC_ALIASES:
+            return _FC_ALIASES[norm]
+    raise ValueError(f"Unsupported or non-read-only function code: {value!r}")
+
+
 class DataType(StrEnum):
     """Supported Modbus value representations."""
 
@@ -117,15 +130,7 @@ class RegisterDef(BaseModel):
     @field_validator("fc", mode="before")
     @classmethod
     def _parse_fc(cls, value: object) -> FunctionCode:
-        if isinstance(value, FunctionCode):
-            return value
-        if isinstance(value, int) and not isinstance(value, bool):
-            return FunctionCode(value)
-        if isinstance(value, str):
-            norm = value.strip().lower().replace("-", "_").replace(" ", "_")
-            if norm in _FC_ALIASES:
-                return _FC_ALIASES[norm]
-        raise ValueError(f"Unsupported or non-read-only function code: {value!r}")
+        return parse_fc(value)
 
     @model_validator(mode="after")
     def _validate_fc_and_type(self) -> RegisterDef:
@@ -156,12 +161,53 @@ class RegisterDef(BaseModel):
         return 1
 
 
+class RawBlockDef(BaseModel):
+    """Explicit contiguous raw-capture block definition for fast or slow polling."""
+
+    key: str
+    fc: FunctionCode
+    start: int = Field(ge=0, le=65535)
+    count: int = Field(ge=1)
+    poll_tier: Literal[PollTier.FAST, PollTier.SLOW]
+    purpose: str | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _validate_key(cls, value: str) -> str:
+        if not _KEY_RE.match(value):
+            raise ValueError(
+                f"Raw block key {value!r} must match {_KEY_RE.pattern} (lowercase snake_case)"
+            )
+        return value
+
+    @field_validator("fc", mode="before")
+    @classmethod
+    def _parse_fc(cls, value: object) -> FunctionCode:
+        return parse_fc(value)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> RawBlockDef:
+        max_count = 2000 if self.fc in (FunctionCode.COILS, FunctionCode.DISCRETE_INPUTS) else 125
+        if self.count > max_count:
+            raise ValueError(
+                f"Raw block {self.key!r} (FC{self.fc:02d}) count {self.count} exceeds "
+                f"protocol limit {max_count}"
+            )
+        if self.start + self.count > 65536:
+            raise ValueError(
+                f"Raw block {self.key!r} range {self.start}..{self.start + self.count - 1} "
+                "exceeds Modbus address space (0..65535)"
+            )
+        return self
+
+
 class RegisterMap(BaseModel):
     """Canonical validated collection of heat pump register definitions."""
 
     schema_version: Literal[1] = 1
     device: DeviceMetadata = Field(default_factory=DeviceMetadata)
     registers: list[RegisterDef] = Field(default_factory=list)
+    raw_blocks: list[RawBlockDef] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_uniqueness_and_overlaps(self) -> RegisterMap:
@@ -179,7 +225,18 @@ class RegisterMap(BaseModel):
                         f"{occupied[slot]!r} and {reg.key!r}"
                     )
                 occupied[slot] = reg.key
+        seen_block_keys: set[str] = set()
+        for block in self.raw_blocks:
+            if block.key in seen_block_keys:
+                raise ValueError(f"Duplicate raw block key: {block.key!r}")
+            seen_block_keys.add(block.key)
         return self
+
+    def raw_blocks_for_tier(self, tier: PollTier) -> list[RawBlockDef]:
+        return [block for block in self.raw_blocks if block.poll_tier == tier]
+
+    def registers_for_tier(self, tier: PollTier) -> list[RegisterDef]:
+        return [reg for reg in self.registers if reg.poll_tier == tier]
 
     def by_key(self, key: str) -> RegisterDef | None:
         for reg in self.registers:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -57,6 +58,61 @@ class ConnectionConfig(BaseSettings):
     def _normalize_framer(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+
+class DatabaseConfig(BaseSettings):
+    """TimescaleDB connection settings."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_DB_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    url: str | None = None
+    host: str = "127.0.0.1"
+    port: int = Field(default=5432, ge=1, le=65535)
+    name: str = "sprsun"
+    user: str = "sprsun"
+    password: str = ""
+    connect_timeout_s: int = Field(default=5, ge=1, le=120)
+    statement_timeout_ms: int = Field(default=5000, ge=100, le=300000)
+
+    def build_dsn(self) -> str:
+        """Build a PostgreSQL DSN, falling back to components when URL is blank."""
+        if self.url and self.url.strip():
+            return self.url.strip()
+        user_q = quote_plus(self.user)
+        auth = f"{user_q}:{quote_plus(self.password)}" if self.password else user_q
+        return f"postgresql://{auth}@{self.host}:{self.port}/{quote_plus(self.name)}"
+
+
+class PollerConfig(BaseSettings):
+    """Two-tier read-only poller cadence and resilience settings."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_POLL_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    fast_interval_s: float = Field(default=25.0, gt=0.0)
+    slow_interval_s: float = Field(default=900.0, gt=0.0)
+    slow_audit_interval_s: float = Field(default=86400.0, gt=0.0)
+    max_gap_s: float = Field(default=300.0, gt=0.0)
+    backoff_ms: int = Field(default=300, ge=0, le=30000)
+    require_all_fast_batches: bool = True
+    buffer_max_cycles: int = Field(default=120, ge=1, le=100000)
+    heartbeat_path: Path | None = None
+
+    @field_validator("heartbeat_path", mode="before")
+    @classmethod
+    def _empty_path_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
 
