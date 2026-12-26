@@ -1,0 +1,58 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:2.18.2-pg17
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SPRSUN_DB_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${SPRSUN_DB_USER:-sprsun}
+      POSTGRES_PASSWORD: ${SPRSUN_DB_PASSWORD:?Set SPRSUN_DB_PASSWORD in .env}
+      POSTGRES_DB: ${SPRSUN_DB_NAME:-sprsun}
+      TZ: UTC
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SPRSUN_DB_USER:-sprsun} -d ${SPRSUN_DB_NAME:-sprsun}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - sprsun_net
+
+  poller:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      SPRSUN_DB_URL: ""
+      SPRSUN_DB_HOST: timescaledb
+      SPRSUN_DB_PORT: "5432"
+      SPRSUN_POLL_HEARTBEAT_PATH: /tmp/poller.healthy
+      TZ: UTC
+    volumes:
+      - ./config:/app/config:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, time; p='/tmp/poller.healthy'; limit=max(120.0, 4.0*float(os.getenv('SPRSUN_POLL_FAST_INTERVAL_S','25'))); sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<limit else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    networks:
+      - sprsun_net
+
+volumes:
+  timescaledb_data:
+
+networks:
+  sprsun_net:
+    driver: bridge

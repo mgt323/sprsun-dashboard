@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 
-from sprsun_monitor.config import ConnectionConfig, ScanRange, parse_range_spec
+from sprsun_monitor.config import (
+    ConnectionConfig,
+    DatabaseConfig,
+    PollerConfig,
+    ScanRange,
+    parse_range_spec,
+)
 from sprsun_monitor.discovery.compare import (
     CompareEntry,
     compare_jsonl_files,
@@ -24,20 +31,36 @@ from sprsun_monitor.discovery.compare import (
 from sprsun_monitor.discovery.diff import AddressDelta, LiveDiffEngine
 from sprsun_monitor.discovery.reader import RegisterReader
 from sprsun_monitor.discovery.scanner import AdaptiveSafeScanner, ScanOptions
+from sprsun_monitor.energy.integrator import integrate_jsonl_replay
+from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
 from sprsun_monitor.modbus.client import ReadOnlyModbusClient, ReadOnlyTransport
-from sprsun_monitor.modbus.replay import MockCarelTransport, ReplayTransport
+from sprsun_monitor.modbus.replay import (
+    MockCarelTransport,
+    MockFW2325Transport,
+    ReplayTransport,
+)
 from sprsun_monitor.modbus.types import FramerMode, FunctionCode
+from sprsun_monitor.poller.service import TwoTierPoller
 from sprsun_monitor.recording.recorder import JsonlReader, JsonlRecorder, RecordingTransport
 from sprsun_monitor.registers.importer import import_csv_to_register_map
 from sprsun_monitor.registers.loader import load_register_map, save_register_map
 from sprsun_monitor.registers.schema import RegisterMap
+from sprsun_monitor.storage.repository import StorageRepository
 
 app = typer.Typer(
     name="sprsun",
     help="Strictly read-only Modbus TCP discovery toolkit for Sprsun Select CGK-025V3L (Carel).",
     no_args_is_help=True,
 )
+db_app = typer.Typer(
+    name="db",
+    help="TimescaleDB schema migration and status commands.",
+    no_args_is_help=True,
+)
+app.add_typer(db_app, name="db")
 console = Console()
+
+_SINCE_RE = re.compile(r"^(\d+)([mhd])$")
 
 
 def _parse_panel_readings(panel_items: list[str] | None) -> dict[str, str]:
@@ -738,3 +761,351 @@ def compare(
         console.print(_render_compare_bits_table(bit_entries, file_a.name, file_b.name))
     if reg_entries:
         console.print(_render_compare_regs_table(reg_entries, file_a.name, file_b.name))
+
+
+def _parse_since(spec: str) -> timedelta:
+    match = _SINCE_RE.match(spec.strip().lower())
+    if not match:
+        raise typer.BadParameter(
+            f"Invalid --since duration {spec!r}; expected <N>m, <N>h, or <N>d (e.g. 24h)."
+        )
+    value = int(match.group(1))
+    if value <= 0:
+        raise typer.BadParameter(f"--since duration must be > 0, got {spec!r}.")
+    unit = match.group(2)
+    if unit == "m":
+        return timedelta(minutes=value)
+    if unit == "h":
+        return timedelta(hours=value)
+    return timedelta(days=value)
+
+
+def _parse_iso_to_utc(value: str, option_name: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise typer.BadParameter(f"Invalid ISO timestamp for {option_name}: {value!r}") from exc
+    if parsed.tzinfo is None:
+        local_tz = datetime.now().astimezone().tzinfo
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed.astimezone(UTC)
+
+
+def _build_db_config(db_url: str | None) -> DatabaseConfig:
+    defaults = DatabaseConfig()
+    if db_url is not None:
+        return defaults.model_copy(update={"url": db_url})
+    return defaults
+
+
+def _render_energy_tables(summary: EnergySummary) -> None:
+    totals = summary.totals
+    comp_val = totals.comp_kwh_vi if summary.model == "vi" else totals.comp_kwh_direct
+    total_val = totals.total_kwh_vi if summary.model == "vi" else totals.total_kwh_direct
+
+    table = Table(
+        title=(
+            f"Energy Summary ({summary.start.isoformat()} → {summary.end.isoformat()}, "
+            f"model={summary.model}, bucket={summary.bucket})"
+        )
+    )
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right", style="green")
+
+    table.add_row(f"Compressor ({summary.model})", f"{comp_val:.3f} kWh")
+    table.add_row("DC Fan", f"{totals.fan_kwh:.3f} kWh")
+    table.add_row("Circulation Pump", f"{totals.pump_kwh:.3f} kWh")
+    table.add_row("Chassis Heater", f"{totals.chassis_heater_kwh:.3f} kWh")
+    table.add_row("Crankcase Heater", f"{totals.crank_heater_kwh:.3f} kWh")
+    table.add_row("Backup Heater", f"{totals.backup_heater_kwh:.3f} kWh")
+    table.add_row("Standby Electronics", f"{totals.standby_kwh:.3f} kWh")
+    table.add_row("[bold]Total[/bold]", f"[bold]{total_val:.3f} kWh[/bold]")
+    table.add_row("Coverage", f"{summary.coverage_pct:.1f}% ({summary.valid_hours:.2f} h)")
+    table.add_row("Samples / Gap-Capped", f"{summary.sample_count} / {summary.gap_capped_count}")
+    table.add_row("Compressor Run Hours", f"{summary.compressor_run_hours:.2f} h")
+    if summary.avg_inlet_temp_c is not None:
+        table.add_row("Avg Inlet Temp", f"{summary.avg_inlet_temp_c:.1f} °C")
+    if summary.avg_outlet_temp_c is not None:
+        table.add_row("Avg Outlet Temp", f"{summary.avg_outlet_temp_c:.1f} °C")
+    if summary.avg_outdoor_temp_c is not None:
+        table.add_row("Avg Outdoor Temp", f"{summary.avg_outdoor_temp_c:.1f} °C")
+    console.print(table)
+
+    if summary.buckets:
+        btable = Table(title=f"Bucket Breakdown ({summary.bucket})")
+        btable.add_column("Bucket Start (UTC)", style="cyan", no_wrap=True)
+        btable.add_column("Total kWh", justify="right", style="green")
+        btable.add_column("Comp kWh", justify="right")
+        btable.add_column("Cov %", justify="right")
+        btable.add_column("Gaps", justify="right")
+        btable.add_column("Inlet °C", justify="right")
+        btable.add_column("Outlet °C", justify="right")
+        btable.add_column("Outdoor °C", justify="right")
+
+        for b in summary.buckets:
+            b_comp = b.energy.comp_kwh_vi if summary.model == "vi" else b.energy.comp_kwh_direct
+            b_total = b.energy.total_kwh_vi if summary.model == "vi" else b.energy.total_kwh_direct
+            btable.add_row(
+                b.bucket_start.strftime("%Y-%m-%d %H:%M"),
+                f"{b_total:.3f}",
+                f"{b_comp:.3f}",
+                f"{b.coverage_pct:.1f}%",
+                str(b.gap_capped_count),
+                f"{b.avg_inlet_temp_c:.1f}" if b.avg_inlet_temp_c is not None else "-",
+                f"{b.avg_outlet_temp_c:.1f}" if b.avg_outlet_temp_c is not None else "-",
+                f"{b.avg_outdoor_temp_c:.1f}" if b.avg_outdoor_temp_c is not None else "-",
+            )
+        console.print(btable)
+
+
+@app.command()
+def poll(
+    mock: Annotated[
+        bool, typer.Option("--mock", help="Use offline FW 2325 simulator.")
+    ] = False,
+    once: Annotated[
+        bool, typer.Option("--once", help="Run startup + one fast cycle and exit.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Do not connect to DB or write heartbeat.")
+    ] = False,
+    fast_interval: Annotated[
+        float | None, typer.Option("--fast-interval", help="Fast poll interval (seconds).")
+    ] = None,
+    slow_interval: Annotated[
+        float | None, typer.Option("--slow-interval", help="Slow poll interval (seconds).")
+    ] = None,
+    max_gap: Annotated[
+        float | None, typer.Option("--max-gap", help="Integration gap cap (seconds).")
+    ] = None,
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+    registers: Annotated[Path | None, typer.Option("--registers")] = None,
+    host: Annotated[str | None, typer.Option("--host")] = None,
+    port: Annotated[int | None, typer.Option("--port")] = None,
+    unit_id: Annotated[int | None, typer.Option("--unit-id")] = None,
+    framer: Annotated[FramerMode | None, typer.Option("--framer")] = None,
+    timeout_ms: Annotated[int | None, typer.Option("--timeout-ms")] = None,
+    delay_ms: Annotated[int | None, typer.Option("--delay-ms")] = None,
+    retries: Annotated[int | None, typer.Option("--retries")] = None,
+) -> None:
+    """Run the strictly read-only two-tier Modbus poller."""
+    cfg = _build_config(host, port, unit_id, framer, timeout_ms, delay_ms, retries, registers)
+    reg_map = load_register_map(cfg.registers_path)
+
+    poll_defaults = PollerConfig()
+    poll_cfg = poll_defaults.model_copy(
+        update={
+            "fast_interval_s": (
+                fast_interval if fast_interval is not None else poll_defaults.fast_interval_s
+            ),
+            "slow_interval_s": (
+                slow_interval if slow_interval is not None else poll_defaults.slow_interval_s
+            ),
+            "max_gap_s": max_gap if max_gap is not None else poll_defaults.max_gap_s,
+            "heartbeat_path": None if dry_run else poll_defaults.heartbeat_path,
+        }
+    )
+
+    transport: ReadOnlyTransport = (
+        MockFW2325Transport()
+        if mock
+        else ReadOnlyModbusClient(
+            host=cfg.host,
+            port=cfg.port,
+            unit_id=cfg.unit_id,
+            framer=cfg.framer,
+            timeout_ms=cfg.timeout_ms,
+            delay_ms=cfg.delay_ms,
+        )
+    )
+
+    repo: StorageRepository | None = None
+    if not dry_run:
+        db_cfg = _build_db_config(db_url)
+        repo = StorageRepository(
+            db_cfg.build_dsn(),
+            connect_timeout_s=db_cfg.connect_timeout_s,
+            statement_timeout_ms=db_cfg.statement_timeout_ms,
+        )
+
+    try:
+        with transport as connected:
+            poller = TwoTierPoller(
+                connected,
+                reg_map,
+                repo,
+                poll_cfg,
+                retries=cfg.retries,
+            )
+            if once:
+                row = poller.run_once()
+                if row is None:
+                    console.print("[red]Fast cycle failed; no telemetry row emitted.[/red]")
+                    raise typer.Exit(code=1)
+                console.print(
+                    f"[green]Poll cycle OK[/green] ts={row.ts.isoformat()} "
+                    f"inlet={row.inlet_temp_c} outlet={row.outlet_temp_c} "
+                    f"comp={row.comp_act_speed_rps} rps "
+                    f"latency={row.poll_latency_ms:.1f} ms "
+                    f"({'dry-run' if dry_run else 'persisted'})"
+                )
+            else:
+                console.print(
+                    f"[green]Starting two-tier poller[/green] "
+                    f"(fast={poll_cfg.fast_interval_s}s, slow={poll_cfg.slow_interval_s}s, "
+                    f"mode={'mock' if mock else 'live'}, "
+                    f"storage={'dry-run' if dry_run else 'timescaledb'})."
+                )
+                poller.run_forever()
+    finally:
+        if repo is not None:
+            repo.close()
+
+
+@db_app.command(name="migrate")
+def db_migrate(
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+) -> None:
+    """Apply pending transactional SQL migrations to TimescaleDB."""
+    db_cfg = _build_db_config(db_url)
+    with StorageRepository(
+        db_cfg.build_dsn(),
+        connect_timeout_s=db_cfg.connect_timeout_s,
+        statement_timeout_ms=db_cfg.statement_timeout_ms,
+    ) as repo:
+        applied = repo.migrate()
+    if applied:
+        console.print(f"[green]Applied migration(s):[/green] {', '.join(applied)}")
+    else:
+        console.print("[green]Database schema is already up to date.[/green]")
+
+
+@db_app.command(name="status")
+def db_status(
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+) -> None:
+    """Show applied and pending SQL migrations and their checksums."""
+    db_cfg = _build_db_config(db_url)
+    with StorageRepository(
+        db_cfg.build_dsn(),
+        connect_timeout_s=db_cfg.connect_timeout_s,
+        statement_timeout_ms=db_cfg.statement_timeout_ms,
+    ) as repo:
+        records = repo.migration_status()
+
+    table = Table(title="Database Migrations")
+    table.add_column("Version", style="bold")
+    table.add_column("Status")
+    table.add_column("Checksum", style="dim")
+    table.add_column("Applied At (UTC)")
+    for rec in records:
+        status_txt = "[green]applied[/green]" if rec.applied else "[yellow]pending[/yellow]"
+        applied_txt = rec.applied_at.isoformat() if rec.applied_at is not None else "-"
+        table.add_row(rec.version, status_txt, rec.checksum[:12], applied_txt)
+    console.print(table)
+
+
+@app.command()
+def energy(
+    since: Annotated[
+        str | None, typer.Option("--since", help="Relative window: <N>m, <N>h, or <N>d.")
+    ] = None,
+    from_ts: Annotated[
+        str | None, typer.Option("--from", help="Start ISO timestamp (inclusive).")
+    ] = None,
+    to_ts: Annotated[
+        str | None, typer.Option("--to", help="End ISO timestamp (exclusive).")
+    ] = None,
+    bucket: Annotated[
+        str, typer.Option("--bucket", help="Aggregation bucket: raw|15m|1h|1d.")
+    ] = "raw",
+    model: Annotated[
+        str | None, typer.Option("--model", help="Compressor model: vi|direct.")
+    ] = None,
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+    replay_path: Annotated[
+        Path | None, typer.Option("--replay", help="Offline JSONL frame log.")
+    ] = None,
+    registers: Annotated[Path | None, typer.Option("--registers")] = None,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Query virtual electrical energy and operating summary from TimescaleDB or JSONL replay."""
+    bucket_norm = bucket.strip().lower()
+    if bucket_norm not in ("raw", "15m", "1h", "1d"):
+        raise typer.BadParameter(f"Invalid --bucket {bucket!r}; expected raw|15m|1h|1d.")
+    typed_bucket: Literal["raw", "15m", "1h", "1d"] = bucket_norm  # type: ignore[assignment]
+
+    typed_model: Literal["vi", "direct"] | None = None
+    if model is not None:
+        model_norm = model.strip().lower()
+        if model_norm not in ("vi", "direct"):
+            raise typer.BadParameter(f"Invalid --model {model!r}; expected vi|direct.")
+        typed_model = model_norm  # type: ignore[assignment]
+
+    if since is not None and (from_ts is not None or to_ts is not None):
+        raise typer.BadParameter("Cannot combine --since with --from or --to.")
+    if to_ts is not None and from_ts is None:
+        raise typer.BadParameter("--to requires --from.")
+
+    if replay_path is not None:
+        if typed_bucket != "raw":
+            raise typer.BadParameter("--bucket other than 'raw' is not supported with --replay.")
+        start_opt: datetime | None = None
+        end_opt: datetime | None = None
+        if since is not None:
+            delta = _parse_since(since)
+            end_opt = datetime.now(UTC)
+            start_opt = end_opt - delta
+        elif from_ts is not None:
+            start_opt = _parse_iso_to_utc(from_ts, "--from")
+            end_opt = _parse_iso_to_utc(to_ts, "--to") if to_ts is not None else datetime.now(UTC)
+            if start_opt >= end_opt:
+                raise typer.BadParameter("--from must be earlier than --to.")
+
+        cfg = _build_config(None, None, None, None, None, None, None, registers)
+        reg_map = load_register_map(cfg.registers_path)
+        summary = integrate_jsonl_replay(
+            replay_path,
+            reg_map,
+            PowerCalibration(),
+            start=start_opt,
+            end=end_opt,
+            model=typed_model,
+        )
+    else:
+        if since is not None:
+            delta = _parse_since(since)
+            end_dt = datetime.now(UTC)
+            start_dt = end_dt - delta
+        elif from_ts is not None:
+            start_dt = _parse_iso_to_utc(from_ts, "--from")
+            end_dt = _parse_iso_to_utc(to_ts, "--to") if to_ts is not None else datetime.now(UTC)
+            if start_dt >= end_dt:
+                raise typer.BadParameter("--from must be earlier than --to.")
+        else:
+            end_dt = datetime.now(UTC)
+            start_dt = end_dt - timedelta(hours=24)
+
+        db_cfg = _build_db_config(db_url)
+        with StorageRepository(
+            db_cfg.build_dsn(),
+            connect_timeout_s=db_cfg.connect_timeout_s,
+            statement_timeout_ms=db_cfg.statement_timeout_ms,
+        ) as repo:
+            summary = repo.query_energy(
+                start_dt, end_dt, bucket=typed_bucket, model=typed_model
+            )
+
+    if json_out:
+        typer.echo(json.dumps(summary.model_dump(mode="json"), indent=2))
+        return
+
+    _render_energy_tables(summary)

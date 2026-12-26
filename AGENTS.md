@@ -3,6 +3,8 @@
 ## Project Purpose
 Local monitoring and analysis for a **Sprsun Select CGK-025V3L** (3-phase, R32, Carel controller, FW 2325) accessed via an **Elfin-EW11/EW11A** RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
 
+Read `docs/STATUS.md` at the start of a session for current phase context, physical topology, and open items. Append a concise journal entry to `docs/STATUS.md` when completing major milestones.
+
 ## Hard Safety Constraints
 1. **Strictly Read-Only (Phase 1):**
    - **Absolute ban** on any Modbus write operations (`write_coil`, `write_coils`, `write_register`, `write_registers`, `mask_write_register`, `readwrite_registers`, or write PDU request classes) anywhere in `src/`.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -88,6 +89,42 @@ def plan_contiguous_batches(
     return batches
 
 
+def read_with_retry(
+    transport: ReadOnlyTransport,
+    fc: FunctionCode,
+    address: int,
+    count: int,
+    *,
+    retries: int = 1,
+    backoff_ms: int = 300,
+    reconnect_on_error: bool = False,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[ReadResult, int]:
+    """Execute a read-only Modbus request with bounded retry and optional reconnect."""
+    attempts = 0
+    transient_failures = 0
+    while True:
+        attempts += 1
+        result = transport.read_fc(fc, address, count)
+        if result.ok or result.error_code in (
+            ModbusExceptionCode.ILLEGAL_FUNCTION,
+            ModbusExceptionCode.ILLEGAL_DATA_ADDRESS,
+            ModbusExceptionCode.ILLEGAL_DATA_VALUE,
+        ):
+            recovered = 1 if (result.ok and transient_failures > 0) else 0
+            return result, recovered
+        transient_failures += 1
+        if attempts > retries:
+            return result, 0
+        if reconnect_on_error:
+            with contextlib.suppress(Exception):
+                transport.close()
+            with contextlib.suppress(Exception):
+                transport.connect()
+        if backoff_ms > 0:
+            sleep_fn(backoff_ms / 1000.0)
+
+
 class RegisterReader:
     """Reads and decodes a set of `RegisterDef` entries with retry and gap fallback."""
 
@@ -111,23 +148,16 @@ class RegisterReader:
     def _read_with_retry(
         self, fc: FunctionCode, address: int, count: int
     ) -> tuple[ReadResult, int]:
-        attempts = 0
-        transient_failures = 0
-        while True:
-            attempts += 1
-            result = self._transport.read_fc(fc, address, count)
-            if result.ok or result.error_code in (
-                ModbusExceptionCode.ILLEGAL_FUNCTION,
-                ModbusExceptionCode.ILLEGAL_DATA_ADDRESS,
-                ModbusExceptionCode.ILLEGAL_DATA_VALUE,
-            ):
-                recovered = 1 if (result.ok and transient_failures > 0) else 0
-                return result, recovered
-            transient_failures += 1
-            if attempts > self.retries:
-                return result, 0
-            if self.backoff_ms > 0:
-                self._sleep_fn(self.backoff_ms / 1000.0)
+        return read_with_retry(
+            self._transport,
+            fc,
+            address,
+            count,
+            retries=self.retries,
+            backoff_ms=self.backoff_ms,
+            reconnect_on_error=False,
+            sleep_fn=self._sleep_fn,
+        )
 
     def _read_single_registers(
         self,
