@@ -1,0 +1,259 @@
+"""Pydantic v2 HTTP/JSON response contracts for the Phase 3 FastAPI service."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from sprsun_monitor.config import FoulingBand
+from sprsun_monitor.energy.models import ComponentPower, EnergySummary, PowerCalibration
+from sprsun_monitor.registers.schema import DeviceMetadata
+from sprsun_monitor.storage.models import (
+    DiagnosticsBucketRow,
+    DiagnosticsSummary,
+    PollDiagnosticRow,
+)
+
+
+class HealthResponse(BaseModel):
+    """Health and schema readiness response from `GET /health`."""
+
+    status: Literal["ok", "degraded"]
+    db_ok: bool
+    schema_ok: bool
+    latest_sample_ts: datetime | None = None
+    sample_age_s: float | None = None
+
+
+class RegisterMetadataItem(BaseModel):
+    """Frontend-facing register catalog entry derived from `config/registers.yaml`."""
+
+    key: str
+    series_key: str | None = None
+    name: str
+    unit: str | None = None
+    group: str
+    verified: bool
+    notes: str | None = None
+
+
+class Fc02BitMetadataItem(BaseModel):
+    """Ordered FC02 discrete input/output bit definition for raw bitmasks."""
+
+    key: str
+    label: str
+    address: int
+    mask_group: Literal["raw_fc02_0_14_mask", "raw_fc02_178_186_mask"]
+    bit_offset: int
+    verified: bool
+
+
+class MetadataResponse(BaseModel):
+    """Static device, register, FC02 bit, and display metadata from `GET /api/v1/metadata`."""
+
+    device: DeviceMetadata
+    display_timezone: str
+    fast_interval_s: float
+    fouling_bands_kw: list[FoulingBand]
+    registers: list[RegisterMetadataItem]
+    fc02_bits: list[Fc02BitMetadataItem]
+
+
+class LiveTemperatures(BaseModel):
+    """Instantaneous probe temperatures and derived hydraulic deltas (°C / K)."""
+
+    inlet_temp_c: float | None = None
+    outlet_temp_c: float | None = None
+    outdoor_temp_c: float | None = None
+    discharge_gas_temp_c: float | None = None
+    suction_gas_temp_c: float | None = None
+    hot_water_temp_c: float | None = None
+    coil_temp_c: float | None = None
+    evaporation_temp_c: float | None = None
+    suction_superheat_k: float | None = None
+    delta_t_c: float | None = None
+    dhw_minus_outlet_c: float | None = None
+
+
+class LivePressures(BaseModel):
+    """Instantaneous refrigerant pressures (bar)."""
+
+    discharge_pressure_bar: float | None = None
+    suction_pressure_bar: float | None = None
+
+
+class LiveActuators(BaseModel):
+    """Instantaneous compressor, outdoor fan, and circulation pump states."""
+
+    comp_req_capacity_pct: float | None = None
+    comp_act_capacity_pct: float | None = None
+    comp_act_speed_rps: float | None = None
+    fan_output_pct: float | None = None
+    dc_fan1_feedback_rpm: int | None = None
+    dc_fan2_feedback_rpm: int | None = None
+    fan_rpm: float | None = None
+    pump_output_pct: float | None = None
+
+
+class LiveResponse(BaseModel):
+    """Latest operational snapshot from `GET /api/v1/live`."""
+
+    has_data: bool
+    ts: datetime | None = None
+    sample_age_s: float | None = None
+    is_stale: bool
+    temperatures: LiveTemperatures | None = None
+    pressures: LivePressures | None = None
+    actuators: LiveActuators | None = None
+    candidates: dict[str, int | float | bool] = Field(default_factory=dict)
+    fc02: dict[str, bool | None] = Field(default_factory=dict)
+    power_w: ComponentPower | None = None
+    selected_model: Literal["vi", "direct"]
+    ext_power_w: float | None = None
+    latest_diagnostic: PollDiagnosticRow | None = None
+
+
+class SteppedRelaySeries(BaseModel):
+    """Raw 0/1 stepped relay waveform for `6h`/`24h` telemetry."""
+
+    values: list[int | None]
+
+
+class DutyCycleRelaySeries(BaseModel):
+    """Downsampled per-bucket relay duty cycle (%) and brief-pulse presence flag."""
+
+    duty_pct: list[float | None]
+    any_active: list[bool]
+
+
+class RelayPayload(BaseModel):
+    """Adaptive FC02 relay series payload."""
+
+    mode: Literal["stepped", "duty_cycle"]
+    bits: dict[str, SteppedRelaySeries | DutyCycleRelaySeries]
+
+
+class TelemetrySeriesPayload(BaseModel):
+    """Columnar telemetry series aligned 1:1 with `TelemetryResponse.ts`."""
+
+    inlet_temp_c: list[float | None]
+    outlet_temp_c: list[float | None]
+    outdoor_temp_c: list[float | None]
+    hot_water_temp_c: list[float | None]
+    coil_temp_c: list[float | None]
+    discharge_gas_temp_c: list[float | None]
+    suction_gas_temp_c: list[float | None]
+    evaporation_temp_c: list[float | None]
+    suction_superheat_k: list[float | None]
+    delta_t_c: list[float | None]
+    dhw_minus_outlet_c: list[float | None]
+    discharge_pressure_bar: list[float | None]
+    suction_pressure_bar: list[float | None]
+    comp_act_speed_rps: list[float | None]
+    comp_req_capacity_pct: list[float | None]
+    comp_act_capacity_pct: list[float | None]
+    fan_rpm: list[float | None]
+    pump_output_pct: list[float | None]
+    unit_status_candidate: list[int | float | None] | None = None
+    drive_temp_candidate: list[float | None] | None = None
+    power_total_w: list[float | None]
+    power_comp_w: list[float | None]
+    power_fan_w: list[float | None]
+    power_pump_w: list[float | None]
+    power_heaters_w: list[float | None]
+    power_standby_w: list[float | None]
+    ext_power_w: list[float | None]
+
+
+class TelemetryResponse(BaseModel):
+    """Columnar telemetry time-series response from `GET /api/v1/telemetry`."""
+
+    start: datetime
+    end: datetime
+    resolution: Literal["raw", "5m", "15m", "1h", "1d"]
+    tz: str
+    model: Literal["vi", "direct"]
+    sample_count: int
+    ts: list[datetime]
+    gap_capped: list[bool] | None = None
+    bucket_sample_counts: list[int] | None = None
+    series: TelemetrySeriesPayload
+    relays: RelayPayload
+
+
+class EnergyResponse(EnergySummary):
+    """Energy breakdown response extending `EnergySummary` with echoed `tz`."""
+
+    tz: str
+
+
+class FoulingBandSeries(BaseModel):
+    """Daily median ΔT series and sample counts for one load band."""
+
+    median_delta_t_c: list[float | None]
+    sample_count: list[int]
+
+
+class FoulingResponse(BaseModel):
+    """Seasonal steady-state ΔT fouling trend response from `GET /api/v1/fouling`."""
+
+    start: datetime
+    end: datetime
+    tz: str
+    model: Literal["vi", "direct"]
+    min_samples: int
+    bands: list[FoulingBand]
+    days: list[datetime]
+    avg_outdoor_temp_c: list[float | None]
+    series: dict[str, FoulingBandSeries]
+
+
+class DiagnosticsResponse(BaseModel):
+    """Poller and Elfin-EW11 link health response from `GET /api/v1/diagnostics`."""
+
+    start: datetime
+    end: datetime
+    bucket: Literal["15m", "1h", "1d"]
+    tz: str
+    summary: DiagnosticsSummary
+    series: list[DiagnosticsBucketRow]
+    recent_errors: list[PollDiagnosticRow]
+
+
+class EnrichedDiffEntry(BaseModel):
+    """Single slow-tier `config_snapshots.diff` entry enriched from `config/registers.yaml`."""
+
+    address_key: str
+    fc: int | None = None
+    address: int | None = None
+    key: str | None = None
+    name: str
+    unit: str | None = None
+    verified: bool = False
+    old_raw: int | bool | None = None
+    new_raw: int | bool | None = None
+    old_decoded: int | float | bool | str | None = None
+    new_decoded: int | float | bool | str | None = None
+
+
+class ConfigSnapshotItem(BaseModel):
+    """Single slow-tier configuration snapshot without bulky `blocks` JSONB."""
+
+    ts: datetime
+    fingerprint: str
+    reason: Literal["startup", "changed", "audit"]
+    poll_latency_ms: float
+    recovered_retries: int
+    diff: list[EnrichedDiffEntry]
+
+
+class ConfigSnapshotsResponse(BaseModel):
+    """Recent `config_snapshots` list from `GET /api/v1/config-snapshots`."""
+
+    items: list[ConfigSnapshotItem]
+
+
+class CalibrationResponse(PowerCalibration):
+    """Read-only active `power_calibration` response from `GET /api/v1/calibration`."""
