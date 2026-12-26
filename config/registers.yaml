@@ -471,30 +471,129 @@ registers:
     source: live-diff-candidate
     notes: Correlated with FC03@207.
 
-  - key: di_status_6_run_candidate
-    name: DI Status 6 Run (Candidate)
+  # =========================================================================
+  # Verified Discrete Inputs / Digital Outputs (FC02 — D02..D07 at 6..11)
+  # =========================================================================
+  - key: do2_fan_low_speed
+    name: Fan Low Speed (D02)
     fc: 2
     address: 6
     data_type: bool
-    group: states_di
+    group: states_do
     poll_tier: fast
-    verified: false
-    source: live-diff-candidate
-    notes: 1 when running, 0 when idle.
+    verified: true
+    source: panel-verified-fw2325
+    notes: Confirmed 1->0 transition matching panel D02.
 
-  - key: di_status_10_idle_candidate
-    name: DI Status 10 Idle (Candidate)
+  - key: do6_crank_heater
+    name: Crankcase Heater (D06)
     fc: 2
     address: 10
+    data_type: bool
+    group: heaters
+    poll_tier: fast
+    verified: true
+    source: panel-verified-fw2325
+    notes: Confirmed 0->1 transition on compressor stop matching panel D06.
+
+  # =========================================================================
+  # Unverified FC02 Candidates (Id1..Id5 at 0..4, D03..D07 block, 179..180)
+  # =========================================================================
+  - key: di1_flow_switch_candidate
+    name: Flow Switch (Id1 Candidate)
+    fc: 2
+    address: 0
     data_type: bool
     group: states_di
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: 0 when running, 1 when idle.
 
-  - key: di_status_179_candidate
-    name: DI Status 179 (Candidate)
+  - key: di2_linkage_switch_candidate
+    name: Linkage Switch (Id2 Candidate)
+    fc: 2
+    address: 1
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: di3_ac_linkage_switch_candidate
+    name: AC Linkage Switch (Id3 Candidate)
+    fc: 2
+    address: 2
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: di4_cooling_linkage_candidate
+    name: Cooling Linkage (Id4 Candidate)
+    fc: 2
+    address: 3
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: di5_phase_switch_or_inverted_candidate
+    name: Phase Switch / Inverted (Id5 Candidate)
+    fc: 2
+    address: 4
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 on Modbus while panel shows 0.
+
+  - key: do3_four_way_valve_candidate
+    name: Four-Way Valve (D03 Candidate)
+    fc: 2
+    address: 7
+    data_type: bool
+    group: states_do
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: do4_pump_candidate
+    name: Circulation Pump (D04 Candidate)
+    fc: 2
+    address: 8
+    data_type: bool
+    group: hydraulics
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 in both states, matches Y3=100%.
+
+  - key: do5_chassis_heater_candidate
+    name: Chassis Heater (D05 Candidate)
+    fc: 2
+    address: 9
+    data_type: bool
+    group: heaters
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: 1 in both states, matches panel D05.
+
+  - key: do7_three_way_valve_candidate
+    name: Three-Way Valve (D07 Candidate)
+    fc: 2
+    address: 11
+    data_type: bool
+    group: states_do
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+
+  - key: di_status_179_run_candidate
+    name: DI Status 179 Run (Candidate)
     fc: 2
     address: 179
     data_type: bool
@@ -504,8 +603,8 @@ registers:
     source: live-diff-candidate
     notes: 1 when running, 0 when idle.
 
-  - key: di_status_180_candidate
-    name: DI Status 180 (Candidate)
+  - key: di_status_180_run_candidate
+    name: DI Status 180 Run (Candidate)
     fc: 2
     address: 180
     data_type: bool

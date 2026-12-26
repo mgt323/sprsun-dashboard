@@ -22,8 +22,8 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
 
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
-    assert len(verified) == 34
-    assert len(unverified) == 8
+    assert len(verified) == 36
+    assert len(unverified) == 15
 
     # Ensure key verified telemetry and metadata entries exist with expected scales.
     assert reg_map.by_key("inlet_temp") is not None
@@ -32,7 +32,13 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
     assert reg_map.by_key("fw_version") is not None
     assert reg_map.by_key("motor_power_kw") is not None
     assert reg_map.by_key("motor_current_a") is not None
-    assert reg_map.by_key("di_status_6_run_candidate") is not None
+    do2 = reg_map.by_key("do2_fan_low_speed")
+    do6 = reg_map.by_key("do6_crank_heater")
+    assert do2 is not None and do2.verified is True
+    assert do6 is not None and do6.verified is True
+    assert reg_map.by_key("di1_flow_switch_candidate") is not None
+    assert reg_map.by_key("do7_three_way_valve_candidate") is not None
+    assert reg_map.by_key("di_status_179_run_candidate") is not None
 
     # Ensure previously removed mismatched community seed keys remain absent.
     mismatched_keys = {
