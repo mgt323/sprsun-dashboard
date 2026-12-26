@@ -240,11 +240,12 @@ Numbered SQL files live in `src/sprsun_monitor/storage/migrations/` (Phase 2 shi
 `query_energy(start, end, *, bucket="raw", model=None)`:
 *   When `bucket == "raw"`: executes one SQL `SELECT COALESCE(SUM(basis...), 0.0), COUNT(*), COUNT(*) FILTER (WHERE gap_capped), AVG(...) FROM telemetry_fast WHERE ts >= %s AND ts < %s` (preventing SQL `NULL`s on empty ranges).
 *   When `bucket in ("15m", "1h", "1d")`: executes `SELECT time_bucket(%s::interval, ts) AS bucket_start, COALESCE(SUM(basis...), 0.0), COUNT(*), COUNT(*) FILTER (WHERE gap_capped), AVG(...) FROM telemetry_fast WHERE ts >= %s AND ts < %s GROUP BY 1 ORDER BY 1`, clipping each bucket's `window_hours` to `[max(start, bucket_start), min(end, bucket_end))`. (Daily buckets align to UTC midnight under `TZ=UTC`; naive `--from`/`--to` CLI timestamps are interpreted as local system timezone and converted to UTC.)
+*   **Weighted overall averages in `EnergySummary`:** For bucketed queries (`15m`/`1h`/`1d`), kWh totals are summed safely across buckets, but overall window averages (`avg_inlet_temp_c`, `avg_outlet_temp_c`, `avg_outdoor_temp_c`, `avg_hot_water_temp_c`, `avg_comp_speed_rps`, `avg_poll_latency_ms`) **must not** be an unweighted mean of bucket averages (an incomplete edge bucket would skew the result). Compute them either as a `sample_count`-weighted average across buckets or via a separate full-window aggregate query.
 *   Passes the returned basis sums and active `PowerCalibration` into `energy.integrator.evaluate_basis_energy(...)` so all power/energy math lives in one Python module with zero SQL formula duplication.
 
 ### 6. Docker Compose & Deployment Portability
 
-*   **`Dockerfile`**: Multi-stage `python:3.13-slim` image with `WORKDIR /app`, copying `pyproject.toml`, `uv.lock`, `README.md`, and `src/` before `uv sync --frozen --no-dev` (`psycopg[binary]` bundles `libpq`, requiring no system `libpq5` package in `slim`), running as non-root user `sprsun`, `TZ=UTC`, `ENTRYPOINT ["sprsun"]`, `CMD ["poll"]`.
+*   **`Dockerfile`**: Multi-stage `python:3.13-slim` image with `WORKDIR /app`, copying `pyproject.toml`, `uv.lock`, `README.md`, and `src/` before `uv sync --frozen --no-dev` (`psycopg[binary]` bundles `libpq`, requiring no system `libpq5` package in `slim`), adding `/app/.venv/bin` to `PATH` (so both `sprsun` and the virtualenv's `python` are accessible directly), running as non-root user `sprsun`, `TZ=UTC`, `ENTRYPOINT ["sprsun"]`, `CMD ["poll"]`.
 *   **`docker-compose.yml`**:
     *   `timescaledb`: pinned `timescale/timescaledb:2.18.2-pg17`, `restart: unless-stopped`, `127.0.0.1:${SPRSUN_DB_PORT:-5432}:5432`, named volume `timescaledb_data`, environment mapping `POSTGRES_USER: ${SPRSUN_DB_USER:-sprsun}`, `POSTGRES_PASSWORD: ${SPRSUN_DB_PASSWORD}`, `POSTGRES_DB: ${SPRSUN_DB_NAME:-sprsun}`, and healthcheck `pg_isready -U ${SPRSUN_DB_USER:-sprsun} -d ${SPRSUN_DB_NAME:-sprsun}`.
     *   `poller`: builds `.`, `restart: unless-stopped`, `depends_on: timescaledb (condition: service_healthy)`, mounts `./config:/app/config:ro`, loads `.env` (`env_file: .env`) and explicitly overrides `SPRSUN_DB_URL: ""` (so a host `.env` URL cannot bypass container DNS), `SPRSUN_DB_HOST: timescaledb`, `SPRSUN_DB_PORT: 5432`, and `SPRSUN_POLL_HEARTBEAT_PATH: /tmp/poller.healthy` in `environment`. Healthcheck (`start_period: 60s`) runs `python -c "import os, time, sys; p='/tmp/poller.healthy'; limit=max(120.0, 4.0*float(os.getenv('SPRSUN_POLL_FAST_INTERVAL_S','25'))); sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<limit else 1)"` (exceeding worst-case ~95 s simultaneous fast+slow EW11 + DB outage cycle interval).
@@ -374,7 +375,7 @@ All changes below preserve existing Phase 1 CLI commands (with `config/registers
 #### 1.6 `src/sprsun_monitor/config.py` (Modify)
 *   **Type / Scope:** Application Settings
 *   **Proposed Changes:** Add:
-    *   `DatabaseConfig(BaseSettings)` with `SettingsConfigDict(env_prefix="SPRSUN_DB_", env_file=".env", env_file_encoding="utf-8", extra="ignore")`: `url: str | None = None`, `host: str = "127.0.0.1"`, `port: int = 5432`, `name: str = "sprsun"`, `user: str = "sprsun"`, `password: str = ""`, `connect_timeout_s: int = 5`, `statement_timeout_ms: int = 5000`, and `build_dsn() -> str` (returning `url` if set, else assembling a PostgreSQL URI with `urllib.parse.quote_plus` on `user` and `password`).
+    *   `DatabaseConfig(BaseSettings)` with `SettingsConfigDict(env_prefix="SPRSUN_DB_", env_file=".env", env_file_encoding="utf-8", extra="ignore")`: `url: str | None = None`, `host: str = "127.0.0.1"`, `port: int = 5432`, `name: str = "sprsun"`, `user: str = "sprsun"`, `password: str = ""`, `connect_timeout_s: int = 5`, `statement_timeout_ms: int = 5000`, and `build_dsn() -> str` (treating empty/blank strings as absent: `if self.url and self.url.strip(): return self.url.strip()`, never `if self.url is not None:`, so Compose's `SPRSUN_DB_URL: ""` override falls through to component fields assembled with `urllib.parse.quote_plus` on `user` and `password`).
     *   `PollerConfig(BaseSettings)` with `SettingsConfigDict(env_prefix="SPRSUN_POLL_", env_file=".env", env_file_encoding="utf-8", extra="ignore")`: `fast_interval_s: float = 25.0`, `slow_interval_s: float = 900.0`, `slow_audit_interval_s: float = 86400.0`, `max_gap_s: float = 300.0`, `backoff_ms: int = 300`, `require_all_fast_batches: bool = True`, `buffer_max_cycles: int = 120`, `heartbeat_path: Path | None = None`.
 
 #### 1.7 `tests/test_schema_and_importer.py` (Modify)
@@ -483,9 +484,9 @@ All changes below preserve existing Phase 1 CLI commands (with `config/registers
 *   **Type / Scope:** Package Exports
 *   **Proposed Changes:** Re-export `StorageUnavailableError`, `TelemetryFastRow`, `PollDiagnosticRow`, `ConfigSnapshotRow`, `MigrationRecord`, `MigrationChecksumError`, `MigrationRunner`, and `StorageRepository`.
 
-#### 4.2 `src/sprsun_monitor/storage/migrations/001_initial_schema.sql` (Create)
-*   **Type / Scope:** SQL Migration (Transactional)
-*   **Proposed Changes:** Enable `CREATE EXTENSION IF NOT EXISTS timescaledb;`. Create `telemetry_fast` and `poll_diagnostics` hypertables (`by_range('ts', INTERVAL '7 days'), if_not_exists => TRUE`) with all typed columns, `candidates`, `raw_fc02_0_14_mask`, `raw_fc02_178_186_mask`, nullable `ext_power_w` / `ext_energy_kwh`, basis columns, and link stats defined in Technical Plan §5. Create `config_snapshots` with `UNIQUE (ts, reason)` and `idx_config_snapshots_ts_desc`. Create `power_calibration` with metadata columns (`id`, `name`, `is_active`, `updated_at`, `notes`), `CHECK` constraints, partial unique index `uq_power_calibration_active`, and idempotent `INSERT ... ON CONFLICT (name) DO NOTHING` for `default` (`chassis_heater_w = 0.0`).
+#### 4.2 `src/sprsun_monitor/storage/migrations/__init__.py` & `001_initial_schema.sql` (Create)
+*   **Type / Scope:** Package Marker & SQL Migration (Transactional)
+*   **Proposed Changes:** Create an empty `src/sprsun_monitor/storage/migrations/__init__.py` (eliminating namespace-package surprises during wheel builds and static analysis). In `001_initial_schema.sql`, enable `CREATE EXTENSION IF NOT EXISTS timescaledb;`. Create `telemetry_fast` and `poll_diagnostics` hypertables (`by_range('ts', INTERVAL '7 days'), if_not_exists => TRUE`) with all typed columns, `candidates`, `raw_fc02_0_14_mask`, `raw_fc02_178_186_mask`, nullable `ext_power_w` / `ext_energy_kwh`, basis columns, and link stats defined in Technical Plan §5. Create `config_snapshots` with `UNIQUE (ts, reason)` and `idx_config_snapshots_ts_desc`. Create `power_calibration` with metadata columns (`id`, `name`, `is_active`, `updated_at`, `notes`), `CHECK` constraints, partial unique index `uq_power_calibration_active`, and idempotent `INSERT ... ON CONFLICT (name) DO NOTHING` for `default` (`chassis_heater_w = 0.0`).
 
 #### 4.3 `src/sprsun_monitor/storage/migrator.py` (Create)
 *   **Type / Scope:** Ordered Transactional SQL Migration Runner
@@ -500,7 +501,7 @@ All changes below preserve existing Phase 1 CLI commands (with `config/registers
     *   `fetch_latest_config_snapshot() -> ConfigSnapshotRow | None`.
     *   `persist_batch(telemetry, diagnostics, snapshots) -> None` using parameterized `INSERT ... ON CONFLICT DO NOTHING` inside one transaction.
     *   `get_active_calibration() -> PowerCalibration` (querying `ORDER BY is_active DESC, id DESC LIMIT 1`).
-    *   `query_energy(start: datetime, end: datetime, *, bucket: Literal["raw", "15m", "1h", "1d"] = "raw", model: Literal["vi", "direct"] | None = None) -> EnergySummary`: aggregates basis columns with `COALESCE(SUM(...), 0.0)` and averages directly from `telemetry_fast` (using `time_bucket(...)` and clipped bucket `window_hours` when bucketed; `coverage_pct = 0.0` when `window_hours <= 0`), fetches active `PowerCalibration`, and evaluates kWh via `energy.integrator.evaluate_basis_energy`.
+    *   `query_energy(start: datetime, end: datetime, *, bucket: Literal["raw", "15m", "1h", "1d"] = "raw", model: Literal["vi", "direct"] | None = None) -> EnergySummary`: aggregates basis columns with `COALESCE(SUM(...), 0.0)` and averages directly from `telemetry_fast` (using `time_bucket(...)` and clipped bucket `window_hours` when bucketed; `coverage_pct = 0.0` when `window_hours <= 0`; computing overall `EnergySummary` averages via `sample_count`-weighted averaging across buckets or a separate full-window aggregate query rather than an unweighted average of bucket averages), fetches active `PowerCalibration`, and evaluates kWh via `energy.integrator.evaluate_basis_energy`.
 
 #### 4.5 `tests/test_storage_offline.py` (Create)
 *   **Type / Scope:** Unit Tests (Migrations & Repository Offline)
@@ -537,7 +538,7 @@ All changes below preserve existing Phase 1 CLI commands (with `config/registers
 
 #### 6.1 `Dockerfile` (Create)
 *   **Type / Scope:** Container Build
-*   **Proposed Changes:** Multi-stage `python:3.13-slim` build with `WORKDIR /app`, copying `pyproject.toml`, `uv.lock`, `README.md`, and `src/`, installing locked dependencies via `uv sync --frozen --no-dev` (`psycopg[binary]` bundles `libpq`, requiring no `libpq5`), running as non-root `sprsun` user with `TZ=UTC`, `ENTRYPOINT ["sprsun"]`, `CMD ["poll"]`.
+*   **Proposed Changes:** Multi-stage `python:3.13-slim` build with `WORKDIR /app`, copying `pyproject.toml`, `uv.lock`, `README.md`, and `src/`, installing locked dependencies via `uv sync --frozen --no-dev` (`psycopg[binary]` bundles `libpq`, requiring no `libpq5`), adding `ENV PATH="/app/.venv/bin:$PATH"` (so both `sprsun` and the virtualenv's `python` are accessible), running as non-root `sprsun` user with `TZ=UTC`, `ENTRYPOINT ["sprsun"]`, `CMD ["poll"]`.
 
 #### 6.2 `.dockerignore` (Create)
 *   **Type / Scope:** Container Build Hygiene
@@ -553,7 +554,7 @@ All changes below preserve existing Phase 1 CLI commands (with `config/registers
 *   **Type / Scope:** Project Documentation
 *   **Proposed Changes:** Add Phase 2 quickstart (`docker compose up -d`, `.env` configuration, `sprsun db migrate`, `sprsun db status`, `sprsun energy`), SQL calibration update example, single-client Elfin-EW11 contention warning, virtual power calibration notes (including unmapped `D09`/`D08` and unverified `D05` defaulting to `0 W`), and offline vs. integration test instructions.
 
-*   **Stage 6 Exit Gate:** `docker compose config -q; if ($?) { docker compose build poller }; if ($?) { docker compose run --rm --no-deps poller python -c "import importlib.resources as r; assert (r.files('sprsun_monitor.storage.migrations') / '001_initial_schema.sql').is_file()" }`
+*   **Stage 6 Exit Gate:** `docker compose config -q; if ($?) { docker compose build poller }; if ($?) { docker compose run --rm --no-deps --entrypoint python poller -c "import importlib.resources as r; assert (r.files('sprsun_monitor.storage.migrations') / '001_initial_schema.sql').is_file()" }`
 
 ---
 
