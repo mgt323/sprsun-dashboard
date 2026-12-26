@@ -196,6 +196,7 @@ class StorageRepository:
             try:
                 self._conn = self._connect_fn(
                     self._dsn,
+                    autocommit=True,
                     connect_timeout=self._connect_timeout_s,
                     options=f"-c statement_timeout={self._statement_timeout_ms}",
                 )
