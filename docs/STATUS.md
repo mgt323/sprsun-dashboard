@@ -24,9 +24,13 @@
   - **Gateway:** Elfin-EW11 (`192.168.0.207:502`, Unit ID `1`, `19200 8N2 Half-Duplex`).
   - **Single-client RS485 bus rule:** Do not run live Phase 1 CLI discovery/reads concurrently with the `poller` container (`docker compose stop poller` first).
 - **Hydraulic & Electrical Topology:**
-  - Space heating (CO) and domestic hot water (DHW) circuits are connected **in series** from the heat pump's perspective (no 3-way valve `D07` switching during normal operation).
+  - **Exact Hydraulic Loop Order (series, no 3-way valve `D07` switching):**
+    `Outdoor Unit Outlet (B2 / outlet_temp) -> Circulation Pump -> DHW Tank Coil Inlet/Outlet (B8 / hot_water_temp) -> Space Heating (CO) Circuit -> Outdoor Unit Inlet (B1 / inlet_temp)`
   - The heat pump is turned off overnight.
   - Starting at `19:50` local time, an **independent DHW immersion heater on a standalone programmable socket** heats the DHW tank for bathing — it is **NOT** wired to the Carel controller, will not appear in Modbus `FC02` relays, and is only observable indirectly via `hot_water_temp_c` (`B8`, `FC03@195`) rising while `pump_output_pct == 0`.
+  - **Operational & Analytical Implications (Phases 3–4):**
+    - Because the DHW coil sits directly upstream of the CO circuit, it receives the warmest supply water during daytime heating (explaining `B2 > B8 > B1` at steady state) and requires no 3-way valve (`D07`) switching.
+    - If `hot_water_temp_c (B8) > outlet_temp_c (B2)` when the circulation pump restarts in the morning, heat flows **out of the DHW tank into the CO loop** (bleeding COP=1.0 electric heat into space heating and temporarily elevating `inlet_temp_c` / narrowing `B2 - B1`). Phase 3–4 dashboards and diagnostics should track `B8 - B2` on morning startup and avoid misinterpreting that transient as reduced heat pump output.
 - **Verified Modbus & Modeling Caveats:**
   - `FC03 182..187` stays frozen (not an advancing RTC); host UTC timestamps are authoritative.
   - `FC04` is completely unused (all zeros).
