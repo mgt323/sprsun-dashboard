@@ -47,7 +47,7 @@ class ConnectionConfig(BaseSettings):
     port: int = Field(default=502, ge=1, le=65535)
     unit_id: int = Field(default=1, ge=1, le=247)
     framer: FramerMode = FramerMode.TCP
-    timeout_ms: int = Field(default=1000, ge=100, le=30000)
+    timeout_ms: int = Field(default=2500, ge=100, le=30000)
     delay_ms: int = Field(default=200, ge=0, le=10000)
     retries: int = Field(default=1, ge=0, le=5)
     registers_path: Path = Path("config/registers.yaml")

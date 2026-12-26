@@ -18,7 +18,7 @@ uv sync --all-groups
 Copy-Item .env.example .env
 ```
 
-Default `.env` targets `192.168.0.207:502`, Unit ID `1`, standard Modbus TCP (`tcp`), `timeout=1000ms`,
+Default `.env` targets `192.168.0.207:502`, Unit ID `1`, standard Modbus TCP (`tcp`), `timeout=2500ms`,
 and `delay=200ms` between every request. Use `--framer rtu-over-tcp` if your EW11 is configured for
 transparent RTU-over-TCP.
 

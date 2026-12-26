@@ -29,10 +29,20 @@ class ScanSummary(BaseModel):
 
     results_by_fc: dict[FunctionCode, dict[int, int | bool]] = Field(default_factory=dict)
     errors_by_fc: dict[FunctionCode, dict[int, int | str]] = Field(default_factory=dict)
+    transient_errors_by_fc: dict[FunctionCode, int] = Field(default_factory=dict)
+    recovered_by_fc: dict[FunctionCode, int] = Field(default_factory=dict)
     skipped_fcs: dict[FunctionCode, str] = Field(default_factory=dict)
     valid_blocks: list[tuple[FunctionCode, int, int]] = Field(default_factory=list)
     total_requests: int = 0
     duration_s: float = 0.0
+
+    @property
+    def total_recovered_retries(self) -> int:
+        return sum(self.recovered_by_fc.values())
+
+    @property
+    def total_transient_errors(self) -> int:
+        return sum(self.transient_errors_by_fc.values())
 
     def non_zero_by_fc(self) -> dict[FunctionCode, dict[int, int | bool]]:
         return {
@@ -82,8 +92,9 @@ class AdaptiveSafeScanner:
 
     def _read_with_retry(
         self, fc: FunctionCode, address: int, count: int
-    ) -> tuple[ReadResult, int]:
+    ) -> tuple[ReadResult, int, int]:
         attempts = 0
+        transient_failures = 0
         while True:
             attempts += 1
             result = self._transport.read_fc(fc, address, count)
@@ -93,10 +104,11 @@ class AdaptiveSafeScanner:
                 ModbusExceptionCode.ILLEGAL_DATA_ADDRESS,
                 ModbusExceptionCode.ILLEGAL_DATA_VALUE,
             ):
-                return result, attempts
+                return result, attempts, transient_failures
 
+            transient_failures += 1
             if attempts > self.options.retries:
-                return result, attempts
+                return result, attempts, transient_failures
 
             if self.options.backoff_ms > 0:
                 self._sleep_fn(self.options.backoff_ms / 1000.0)
@@ -110,8 +122,14 @@ class AdaptiveSafeScanner:
         progress_cb: Callable[[FunctionCode, int, int], None] | None,
     ) -> bool:
         """Probe `[start, start+count)`. Returns False if the entire FC was skipped."""
-        result, attempts = self._read_with_retry(fc, start, count)
+        result, attempts, transient_failures = self._read_with_retry(fc, start, count)
         summary.total_requests += attempts
+        if transient_failures > 0:
+            summary.transient_errors_by_fc[fc] = (
+                summary.transient_errors_by_fc.get(fc, 0) + transient_failures
+            )
+            if result.ok:
+                summary.recovered_by_fc[fc] = summary.recovered_by_fc.get(fc, 0) + 1
         if progress_cb is not None:
             progress_cb(fc, start, count)
 

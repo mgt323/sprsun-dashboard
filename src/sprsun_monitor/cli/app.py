@@ -267,23 +267,35 @@ def scan(
         scanner = AdaptiveSafeScanner(tx, options=opts)
         summary = scanner.scan(ranges)
 
-    table = Table(title=f"Scan Summary ({summary.total_requests} reqs, {summary.duration_s:.2f}s)")
+    title = f"Scan Summary ({summary.total_requests} reqs, {summary.duration_s:.2f}s"
+    if summary.total_transient_errors > 0:
+        title += f", {summary.total_recovered_retries} recovered via retry"
+    title += ")"
+    table = Table(title=title)
     table.add_column("FC", style="cyan")
     table.add_column("Valid", justify="right", style="green")
     table.add_column("Non-Zero", justify="right", style="yellow")
     table.add_column("Errors", justify="right", style="red")
+    table.add_column("Recovered", justify="right", style="yellow")
     table.add_column("Notes")
 
     non_zero = summary.non_zero_by_fc()
     for scan_range in ranges:
         code = scan_range.fc
-        note_txt = summary.skipped_fcs.get(code, "")
+        recovered = summary.recovered_by_fc.get(code, 0)
+        transient = summary.transient_errors_by_fc.get(code, 0)
+        notes_parts: list[str] = []
+        if code in summary.skipped_fcs:
+            notes_parts.append(summary.skipped_fcs[code])
+        if transient > 0:
+            notes_parts.append(f"{transient} transient failure(s), {recovered} recovered on retry")
         table.add_row(
             f"FC{int(code):02d}",
             str(len(summary.results_by_fc.get(code, {}))),
             str(len(non_zero.get(code, {}))),
             str(len(summary.errors_by_fc.get(code, {}))),
-            note_txt,
+            str(recovered),
+            "; ".join(notes_parts),
         )
     console.print(table)
     if record is not None:

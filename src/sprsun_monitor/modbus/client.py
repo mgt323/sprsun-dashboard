@@ -47,7 +47,7 @@ class ReadOnlyModbusClient:
         port: int = 502,
         unit_id: int = 1,
         framer: FramerMode = FramerMode.TCP,
-        timeout_ms: int = 1000,
+        timeout_ms: int = 2500,
         delay_ms: int = 200,
         *,
         client_factory: Callable[..., ModbusTcpClient] = ModbusTcpClient,
