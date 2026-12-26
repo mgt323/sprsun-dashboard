@@ -59,10 +59,10 @@
 
 ## 4. Open Items & Next Actions
 
-- [ ] Run `@pytest.mark.integration` against running Docker `timescaledb` and merge `phase-2/core-pipeline` into `main`.
+- [x] *DONE* Run `@pytest.mark.integration` against running Docker `timescaledb` and merge `phase-2/core-pipeline` into `main`.
 - [ ] Verify EW11 network hardening (disable Telnet port 23, change default `admin/admin`, block EW11 MAC WAN egress on router).
 - [ ] Collect 24–48 h of continuous `telemetry_fast` data to correlate `unit_status_candidate` (`FC03@217`, observed `1` active vs `6` overnight idle), `FC02` transitions (already observed overnight idle drops on bits `0`, `8`, `9`, `178`, `183` and `0->1` on bit `1`), and verify `D05` (`FC02@9`).
-- [ ] Update active `power_calibration` row in TimescaleDB to `pump_min_w = 93.0, pump_var_w = 0.0` to match the confirmed Speed 3 fixed-speed AC circulation pump wattage (decide whether to leave `001_initial_schema.sql` untouched or align defaults in a future migration/seed).
+- [x] *DONE* Update active `power_calibration` row in TimescaleDB to `pump_min_w = 93.0, pump_var_w = 0.0` to match the confirmed Speed 3 fixed-speed AC circulation pump wattage (decide whether to leave `001_initial_schema.sql` untouched or align defaults in a future migration/seed).
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
