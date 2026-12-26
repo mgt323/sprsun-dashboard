@@ -7,9 +7,11 @@ from sprsun_monitor.registers.schema import (
     DataType,
     DeviceMetadata,
     PollTier,
+    RawBlockDef,
     RegisterDef,
     RegisterMap,
     WordOrder,
+    parse_fc,
 )
 
 __all__ = [
@@ -18,11 +20,13 @@ __all__ = [
     "DeviceMetadata",
     "ImportReport",
     "PollTier",
+    "RawBlockDef",
     "RegisterDef",
     "RegisterMap",
     "WordOrder",
     "decode_register",
     "import_csv_to_register_map",
     "load_register_map",
+    "parse_fc",
     "save_register_map",
 ]

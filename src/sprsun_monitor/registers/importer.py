@@ -228,7 +228,13 @@ def import_csv_to_register_map(
         imported_count += 1
 
     device = existing.device if existing is not None else DeviceMetadata()
-    result_map = RegisterMap(schema_version=1, device=device, registers=registers)
+    raw_blocks = list(existing.raw_blocks) if existing is not None else []
+    result_map = RegisterMap(
+        schema_version=1,
+        device=device,
+        registers=registers,
+        raw_blocks=raw_blocks,
+    )
     return ImportReport(
         register_map=result_map,
         imported_count=imported_count,

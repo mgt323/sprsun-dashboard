@@ -7,10 +7,17 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from sprsun_monitor.config import DatabaseConfig, PollerConfig
 from sprsun_monitor.modbus.types import FunctionCode
 from sprsun_monitor.registers.importer import import_csv_to_register_map
 from sprsun_monitor.registers.loader import load_register_map, save_register_map
-from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
+from sprsun_monitor.registers.schema import (
+    DataType,
+    PollTier,
+    RawBlockDef,
+    RegisterDef,
+    RegisterMap,
+)
 
 _STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
 
@@ -22,8 +29,34 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
 
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
-    assert len(verified) == 36
-    assert len(unverified) == 15
+    assert len(verified) == 30
+    assert len(unverified) == 21
+
+    # Frozen FW 2325 timestamp buffer (FC03 182..187) must be unverified and slow.
+    for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_hour", "rtc_minute", "rtc_weekday"):
+        rtc_reg = reg_map.by_key(rtc_key)
+        assert rtc_reg is not None
+        assert rtc_reg.verified is False
+        assert rtc_reg.poll_tier == PollTier.SLOW
+
+    # Promoted registers must be in fast tier; no active FW 2325 registers remain in medium.
+    for fast_key in ("outdoor_temp", "hot_water_temp", "drive_temp_candidate"):
+        fast_reg = reg_map.by_key(fast_key)
+        assert fast_reg is not None
+        assert fast_reg.poll_tier == PollTier.FAST
+    assert reg_map.registers_for_tier(PollTier.MEDIUM) == []
+
+    # Raw capture blocks: 2 fast, 3 slow.
+    assert len(reg_map.raw_blocks) == 5
+    assert [b.key for b in reg_map.raw_blocks_for_tier(PollTier.FAST)] == [
+        "raw_fc02_io_0_14",
+        "raw_fc02_status_178_186",
+    ]
+    assert [b.key for b in reg_map.raw_blocks_for_tier(PollTier.SLOW)] == [
+        "raw_fc03_config_0_50",
+        "raw_fc03_fw_325_329",
+        "raw_fc01_coils_0_59",
+    ]
 
     # Ensure key verified telemetry and metadata entries exist with expected scales.
     assert reg_map.by_key("inlet_temp") is not None
@@ -134,3 +167,126 @@ def test_import_csv_semicolon_offset_and_preserves_verified(tmp_path: Path) -> N
     save_register_map(report.register_map, out_yaml)
     reloaded = load_register_map(out_yaml)
     assert len(reloaded.registers) == 4
+    assert "raw_blocks:" not in out_yaml.read_text(encoding="utf-8")
+
+
+def test_raw_block_def_validation() -> None:
+    block = RawBlockDef(
+        key="test_block",
+        fc="fc02",  # type: ignore[arg-type]
+        start=0,
+        count=15,
+        poll_tier=PollTier.FAST,
+    )
+    assert block.fc == FunctionCode.DISCRETE_INPUTS
+
+    with pytest.raises(ValidationError, match="not a valid FunctionCode"):
+        RawBlockDef(key="bad_fc", fc=6, start=0, count=1, poll_tier=PollTier.FAST)  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="Unsupported or non-read-only"):
+        RawBlockDef(key="bad_fc_str", fc="fc06", start=0, count=1, poll_tier=PollTier.FAST)  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError):
+        RawBlockDef(
+            key="bad_tier",
+            fc=3,
+            start=0,
+            count=1,
+            poll_tier=PollTier.MEDIUM,  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError, match="lowercase snake_case"):
+        RawBlockDef(key="BadKey", fc=3, start=0, count=1, poll_tier=PollTier.FAST)
+
+    with pytest.raises(ValidationError, match="exceeds protocol limit 125"):
+        RawBlockDef(key="too_big_hr", fc=3, start=0, count=126, poll_tier=PollTier.SLOW)
+
+    with pytest.raises(ValidationError, match="exceeds protocol limit 2000"):
+        RawBlockDef(key="too_big_coil", fc=1, start=0, count=2001, poll_tier=PollTier.SLOW)
+
+    with pytest.raises(ValidationError, match="exceeds Modbus address space"):
+        RawBlockDef(key="overflow", fc=3, start=65530, count=10, poll_tier=PollTier.SLOW)
+
+    with pytest.raises(ValidationError, match="Duplicate raw block key"):
+        RegisterMap(
+            raw_blocks=[
+                RawBlockDef(key="dup", fc=2, start=0, count=5, poll_tier=PollTier.FAST),
+                RawBlockDef(key="dup", fc=3, start=0, count=5, poll_tier=PollTier.SLOW),
+            ]
+        )
+
+
+def test_raw_blocks_roundtrip_and_import_csv_preservation(tmp_path: Path) -> None:
+    block = RawBlockDef(
+        key="raw_fc02_io",
+        fc=FunctionCode.DISCRETE_INPUTS,
+        start=0,
+        count=15,
+        poll_tier=PollTier.FAST,
+        purpose="IO bitmask",
+    )
+    existing = RegisterMap(
+        registers=[
+            RegisterDef(
+                key="inlet_temp",
+                name="Inlet",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=188,
+                data_type=DataType.INT16,
+                scale=0.1,
+                verified=True,
+            )
+        ],
+        raw_blocks=[block],
+    )
+
+    out_yaml = tmp_path / "with_blocks.yaml"
+    save_register_map(existing, out_yaml)
+    raw_text = out_yaml.read_text(encoding="utf-8")
+    assert "raw_blocks:" in raw_text
+    assert "fc: 2" in raw_text
+
+    reloaded = load_register_map(out_yaml)
+    assert reloaded.raw_blocks == [block]
+
+    csv_file = tmp_path / "cand.csv"
+    csv_file.write_text("address,fc,name\n190,3,Outdoor Temp\n", encoding="utf-8")
+    report = import_csv_to_register_map(csv_file, existing=existing)
+    assert report.register_map.raw_blocks == [block]
+
+
+def test_database_and_poller_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "SPRSUN_DB_URL",
+        "SPRSUN_DB_HOST",
+        "SPRSUN_DB_PORT",
+        "SPRSUN_DB_NAME",
+        "SPRSUN_DB_USER",
+        "SPRSUN_DB_PASSWORD",
+        "SPRSUN_POLL_HEARTBEAT_PATH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    explicit = DatabaseConfig(_env_file=None, url="  postgresql://u:p@db:5432/custom  ")  # type: ignore[call-arg]
+    assert explicit.build_dsn() == "postgresql://u:p@db:5432/custom"
+
+    blank_url = DatabaseConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        url="   ",
+        host="timescaledb",
+        port=5432,
+        name="my db",
+        user="user@name",
+        password="p:w/d?s#1",
+    )
+    assert blank_url.build_dsn() == "postgresql://user%40name:p%3Aw%2Fd%3Fs%231@timescaledb:5432/my+db"
+
+    poller_cfg = PollerConfig(_env_file=None, heartbeat_path="   ")  # type: ignore[call-arg]
+    assert poller_cfg.fast_interval_s == 25.0
+    assert poller_cfg.slow_interval_s == 900.0
+    assert poller_cfg.slow_audit_interval_s == 86400.0
+    assert poller_cfg.max_gap_s == 300.0
+    assert poller_cfg.backoff_ms == 300
+    assert poller_cfg.require_all_fast_batches is True
+    assert poller_cfg.buffer_max_cycles == 120
+    assert poller_cfg.heartbeat_path is None
