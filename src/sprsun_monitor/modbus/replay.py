@@ -160,6 +160,205 @@ class MockCarelTransport:
         raise ValueError(f"Unsupported function code: {fc}")
 
 
+class MockFW2325Transport:
+    """Offline Sprsun Select CGK-025V3L (Carel FW 2325) simulator for poller testing.
+
+    Models the full FW 2325 register topology matching `config/registers.yaml`:
+    - `FC01 0..59` control coils
+    - `FC02 0..14` and `178..186` discrete I/O and run status bits
+    - `FC03 0..50` configuration/setpoints, `182..217` (frozen timestamp buffer `182..187`
+      plus contiguous telemetry `188..217`), `309`, `325..329` (`fw_version=2325`),
+      and `333..335` Power+ inverter telemetry
+    - `advance_cycle()` toggles between active heating and idle (with `0.2 A` offset).
+    """
+
+    def __init__(self) -> None:
+        self.cycle = 0
+        self.connected = False
+
+        # FC01 0..59
+        self._coils: dict[int, bool] = {addr: False for addr in range(60)}
+        self._coils[0] = True
+
+        # FC02 0..14 and 178..186
+        self._discrete_inputs: dict[int, bool] = {addr: False for addr in range(15)}
+        self._discrete_inputs.update({addr: False for addr in range(178, 187)})
+        self._discrete_inputs.update(
+            {
+                0: True,  # di1_flow_switch_candidate
+                4: True,  # di5_phase_switch_or_inverted_candidate
+                6: False,  # do2_fan_low_speed
+                7: True,  # do3_four_way_valve_candidate (heating)
+                8: True,  # do4_pump_candidate
+                9: True,  # do5_chassis_heater_candidate
+                10: False,  # do6_crank_heater (off while running)
+                179: True,  # di_status_179_run_candidate
+                180: True,  # di_status_180_run_candidate
+            }
+        )
+
+        # FC03 0..50 config/setpoints
+        self._holding: dict[int, int] = {addr: 0 for addr in range(51)}
+        self._holding[0] = 350  # heating setpoint 35.0 C
+        self._holding[1] = 480  # DHW setpoint 48.0 C
+
+        # Frozen timestamp buffer 182..187
+        self._holding[182] = 26
+        self._holding[183] = 12
+        self._holding[184] = 26
+        self._holding[185] = 16
+        self._holding[186] = 53
+        self._holding[187] = 6
+
+        # Active telemetry 188..217 (contiguous, including unmapped 209..210, 212..216)
+        for addr in range(188, 218):
+            self._holding[addr] = 0
+        self._holding.update(
+            {
+                188: _to_u16(362),  # inlet_temp = 36.2 C
+                189: _to_u16(414),  # outlet_temp = 41.4 C
+                190: _to_u16(-25),  # outdoor_temp = -2.5 C
+                191: _to_u16(640),  # discharge_gas_temp = 64.0 C
+                192: _to_u16(18),  # suction_gas_temp = 1.8 C
+                193: _to_u16(245),  # discharge_pressure = 24.5 bar
+                194: _to_u16(72),  # suction_pressure = 7.2 bar
+                195: _to_u16(475),  # hot_water_temp = 47.5 C
+                196: _to_u16(-40),  # coil_temp = -4.0 C
+                197: 560,  # fan_output_pct = 56.0 %
+                198: 1000,  # pump_output_pct = 100.0 %
+                199: 0,  # dc_fan1_output_rpm
+                200: 0,  # dc_fan1_feedback_rpm
+                201: 460,  # dc_fan2_output_rpm
+                202: 455,  # dc_fan2_feedback_rpm
+                203: 550,  # compressor_required_capacity_pct = 55.0 %
+                204: 540,  # compressor_actual_capacity_pct = 54.0 %
+                205: 500,  # compressor_actual_speed_rps = 50.0 rps
+                206: _to_u16(-12),  # evaporation_temp = -1.2 C
+                207: 120,  # unknown_eev_or_ctrl_207
+                208: _to_u16(380),  # drive_temp_candidate = 38.0 C
+                211: _to_u16(30),  # suction_superheat = 3.0 K
+                217: 1,  # unit_status_candidate
+            }
+        )
+
+        # Candidate 309
+        self._holding[309] = 120
+
+        # Firmware metadata 325..329
+        self._holding[325] = 10
+        self._holding[326] = 20
+        self._holding[327] = 30
+        self._holding[328] = 2325
+        self._holding[329] = 1
+
+        # Power+ inverter 333..335
+        self._holding[333] = 14  # motor_power_kw = 1.4 kW
+        self._holding[334] = 136  # motor_voltage_v = 136 V
+        self._holding[335] = 59  # motor_current_a = 5.9 A
+
+    def connect(self) -> bool:
+        self.connected = True
+        return True
+
+    def close(self) -> None:
+        self.connected = False
+
+    def __enter__(self) -> Self:
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+    def set_holding(self, address: int, value: int) -> None:
+        """Update a holding register value (helper for offline tests)."""
+        self._holding[address] = _to_u16(value)
+
+    def advance_cycle(self) -> None:
+        """Alternate between active heating and idle standby (with 0.2 A current offset)."""
+        self.cycle += 1
+        is_idle = (self.cycle % 2) == 1
+        if is_idle:
+            self._holding[197] = 0
+            self._holding[201] = 0
+            self._holding[202] = 0
+            self._holding[203] = 0
+            self._holding[204] = 0
+            self._holding[205] = 0
+            self._holding[333] = 0
+            self._holding[334] = 0
+            self._holding[335] = 2  # ~0.2 A idle offset
+            self._discrete_inputs[6] = True
+            self._discrete_inputs[10] = True  # crank heater on when idle
+            self._discrete_inputs[179] = False
+            self._discrete_inputs[180] = False
+        else:
+            step = self.cycle
+            self._holding[188] = _to_u16(362 + (step % 4))
+            self._holding[189] = _to_u16(414 + (step % 4))
+            self._holding[197] = 560
+            self._holding[201] = 460
+            self._holding[202] = 455 + (step % 10)
+            self._holding[203] = 550
+            self._holding[204] = 540
+            self._holding[205] = 500
+            self._holding[333] = 14
+            self._holding[334] = 136
+            self._holding[335] = 59
+            self._discrete_inputs[6] = False
+            self._discrete_inputs[10] = False
+            self._discrete_inputs[179] = True
+            self._discrete_inputs[180] = True
+
+    def _read_map(
+        self, fc: FunctionCode, store: dict[int, int] | dict[int, bool], addr: int, count: int
+    ) -> ReadResult:
+        values: list[int] | list[bool] = []
+        for offset in range(count):
+            target = addr + offset
+            if target not in store:
+                return ReadResult(
+                    fc=fc,
+                    address=addr,
+                    count=count,
+                    latency_ms=1.0,
+                    error_code=ModbusExceptionCode.ILLEGAL_DATA_ADDRESS,
+                    error=f"ExceptionResponse(IllegalDataAddress at {target})",
+                )
+            values.append(store[target])  # type: ignore[arg-type]
+        return ReadResult(fc=fc, address=addr, count=count, values=values, latency_ms=2.0)
+
+    def read_coils(self, address: int, count: int) -> ReadResult:
+        return self._read_map(FunctionCode.COILS, self._coils, address, count)
+
+    def read_discrete_inputs(self, address: int, count: int) -> ReadResult:
+        return self._read_map(FunctionCode.DISCRETE_INPUTS, self._discrete_inputs, address, count)
+
+    def read_holding_registers(self, address: int, count: int) -> ReadResult:
+        return self._read_map(FunctionCode.HOLDING_REGISTERS, self._holding, address, count)
+
+    def read_input_registers(self, address: int, count: int) -> ReadResult:
+        return ReadResult(
+            fc=FunctionCode.INPUT_REGISTERS,
+            address=address,
+            count=count,
+            latency_ms=1.0,
+            error_code=ModbusExceptionCode.ILLEGAL_FUNCTION,
+            error="ExceptionResponse(IllegalFunction)",
+        )
+
+    def read_fc(self, fc: FunctionCode, address: int, count: int) -> ReadResult:
+        if fc == FunctionCode.COILS:
+            return self.read_coils(address, count)
+        if fc == FunctionCode.DISCRETE_INPUTS:
+            return self.read_discrete_inputs(address, count)
+        if fc == FunctionCode.HOLDING_REGISTERS:
+            return self.read_holding_registers(address, count)
+        if fc == FunctionCode.INPUT_REGISTERS:
+            return self.read_input_registers(address, count)
+        raise ValueError(f"Unsupported function code: {fc}")
+
+
 class ReplayTransport:
     """Deterministic offline transport backed by a recorded JSONL frame log."""
 
