@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from sprsun_monitor.storage.migrator import MigrationChecksumError, MigrationRunner
-from sprsun_monitor.storage.models import StorageUnavailableError
+from sprsun_monitor.storage.models import StorageTimeoutError, StorageUnavailableError
 from sprsun_monitor.storage.repository import StorageRepository
 
 
@@ -152,6 +152,8 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
         3000.0,
         18.0,
         "vi",
+        start,
+        "baseline notes",
     )
 
     def handler(sql: str, _params: Any) -> list[Any]:
@@ -197,3 +199,94 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
     assert bucketed.totals.total_kwh_direct == pytest.approx(
         sum(b.energy.total_kwh_direct for b in bucketed.buckets)
     )
+
+
+def test_storage_timeout_inherits_unavailable_and_dst_daily_buckets() -> None:
+    assert issubclass(StorageTimeoutError, StorageUnavailableError)
+
+    # Spring-forward day in Europe/Warsaw: 2026-03-29 (23 h: 2026-03-28T23:00Z -> 2026-03-29T22:00Z)
+    spring_start = datetime(2026, 3, 28, 23, 0, 0, tzinfo=UTC)
+    spring_end = datetime(2026, 3, 29, 22, 0, 0, tzinfo=UTC)
+    # Fall-back day in Europe/Warsaw: 2026-10-25 (25 hours: 2026-10-24T22:00Z -> 2026-10-25T23:00Z)
+    fall_start = datetime(2026, 10, 24, 22, 0, 0, tzinfo=UTC)
+    fall_end = datetime(2026, 10, 25, 23, 0, 0, tzinfo=UTC)
+
+    cal_row = (
+        "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+        "vi", spring_start, "fixed speed 3 pump",
+    )
+    executed: list[tuple[str, Any]] = []
+
+    def handler_spring(sql: str, params: Any) -> list[Any]:
+        executed.append((sql, params))
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        return [
+            (
+                spring_start,
+                23.0, 10.0, 10.0, 10.0, 10.0, 5.0, 23.0, 23.0, 0.0, 0.0, 0.0,
+                3312, 0,
+                30.0, 35.0, 5.0, 42.0, 45.0, 100.0,
+            )
+        ]
+
+    repo_spring = StorageRepository(
+        "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(handler_spring)
+    )
+    spring_res = repo_spring.query_energy(
+        spring_start, spring_end, bucket="1d", tz="Europe/Warsaw"
+    )
+    assert len(spring_res.buckets) == 1
+    assert (spring_res.buckets[0].bucket_end - spring_res.buckets[0].bucket_start) == timedelta(
+        hours=23
+    )
+    assert spring_res.buckets[0].coverage_pct == pytest.approx(100.0)
+    assert any(
+        "time_bucket(%s::interval, ts, %s)" in sql and params[1] == "Europe/Warsaw"
+        for sql, params in executed
+        if params
+    )
+
+    def handler_fall(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        return [
+            (
+                fall_start,
+                25.0, 12.0, 12.0, 12.0, 12.0, 6.0, 25.0, 25.0, 0.0, 0.0, 0.0,
+                3600, 0,
+                30.0, 35.0, 4.0, 42.0, 45.0, 100.0,
+            )
+        ]
+
+    repo_fall = StorageRepository(
+        "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(handler_fall)
+    )
+    fall_res = repo_fall.query_energy(fall_start, fall_end, bucket="1d", tz="Europe/Warsaw")
+    assert len(fall_res.buckets) == 1
+    assert (fall_res.buckets[0].bucket_end - fall_res.buckets[0].bucket_start) == timedelta(
+        hours=25
+    )
+    assert fall_res.buckets[0].coverage_pct == pytest.approx(100.0)
+
+    # QueryCanceled -> StorageTimeoutError (also catchable as StorageUnavailableError)
+    def fail_timeout(_dsn: str, **_kw: Any) -> StubConnection:
+        def boom(_sql: str, _params: Any) -> list[Any]:
+            raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+        return StubConnection(boom)
+
+    timeout_repo = StorageRepository("postgresql://stub", connect_fn=fail_timeout)
+    with pytest.raises(StorageTimeoutError):
+        timeout_repo.get_active_calibration()
+
+    # UndefinedTable -> StorageUnavailableError
+    def fail_undef(_dsn: str, **_kw: Any) -> StubConnection:
+        def boom(_sql: str, _params: Any) -> list[Any]:
+            raise psycopg.errors.UndefinedTable('relation "telemetry_fast" does not exist')
+
+        return StubConnection(boom)
+
+    undef_repo = StorageRepository("postgresql://stub", connect_fn=fail_undef)
+    with pytest.raises(StorageUnavailableError, match="schema not initialized"):
+        undef_repo.fetch_latest_timestamp()
