@@ -10,6 +10,7 @@ from typing import Literal
 from sprsun_monitor.energy.models import (
     BasisIntegrals,
     ComponentEnergy,
+    ComponentPower,
     EnergySummary,
     PowerCalibration,
     PowerSample,
@@ -178,6 +179,53 @@ def evaluate_basis_energy(basis: BasisIntegrals, cal: PowerCalibration) -> Compo
         total_kwh_vi=comp_kwh_vi + aux_total,
         total_kwh_direct=comp_kwh_direct + aux_total,
     )
+
+
+def evaluate_instantaneous_power(sample: PowerSample, cal: PowerCalibration) -> ComponentPower:
+    """Evaluate instantaneous electrical power (Watts) reusing `evaluate_basis_energy()`."""
+    unit_basis = BasisIntegrals(valid_hours=1.0, **_instantaneous_basis(sample))
+    kwh_per_hr = evaluate_basis_energy(unit_basis, cal)
+    return ComponentPower(
+        comp_w_vi=kwh_per_hr.comp_kwh_vi * 1000.0,
+        comp_w_direct=kwh_per_hr.comp_kwh_direct * 1000.0,
+        fan_w=kwh_per_hr.fan_kwh * 1000.0,
+        pump_w=kwh_per_hr.pump_kwh * 1000.0,
+        chassis_heater_w=kwh_per_hr.chassis_heater_kwh * 1000.0,
+        crank_heater_w=kwh_per_hr.crank_heater_kwh * 1000.0,
+        backup_heater_w=kwh_per_hr.backup_heater_kwh * 1000.0,
+        standby_w=kwh_per_hr.standby_kwh * 1000.0,
+        total_w_vi=kwh_per_hr.total_kwh_vi * 1000.0,
+        total_w_direct=kwh_per_hr.total_kwh_direct * 1000.0,
+    )
+
+
+def invert_comp_power_band_kw(
+    low_kw: float,
+    high_kw: float,
+    cal: PowerCalibration,
+    model: Literal["vi", "direct"],
+) -> tuple[float, float]:
+    """Invert calibrated AC compressor kW bounds into raw SQL filter thresholds.
+
+    Returns ``(low_raw, high_raw)`` where raw units are ``motor_power_kw`` for ``direct``
+    and ``motor_voltage_v * motor_current_a`` (V*A) for ``vi``.
+    """
+    if low_kw < 0.0 or high_kw <= low_kw:
+        raise ValueError(
+            f"Invalid compressor power band: require 0 <= low_kw < high_kw, "
+            f"got [{low_kw}, {high_kw})"
+        )
+    overhead_kw = cal.inverter_active_overhead_w / 1000.0
+    if model == "direct":
+        low_raw = max(0.0, (low_kw - overhead_kw) * cal.inverter_efficiency)
+        high_raw = max(0.0, (high_kw - overhead_kw) * cal.inverter_efficiency)
+        return (low_raw, high_raw)
+    if model == "vi":
+        denom = _SQRT3 * cal.motor_pf
+        low_raw = max(0.0, ((low_kw - overhead_kw) * 1000.0 * cal.inverter_efficiency) / denom)
+        high_raw = max(0.0, ((high_kw - overhead_kw) * 1000.0 * cal.inverter_efficiency) / denom)
+        return (low_raw, high_raw)
+    raise ValueError(f"Unsupported compressor power model: {model!r}")
 
 
 def _mean_or_none(values: list[float]) -> float | None:
