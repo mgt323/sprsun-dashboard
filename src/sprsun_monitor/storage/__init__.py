@@ -2,21 +2,45 @@
 
 from sprsun_monitor.storage.migrator import MigrationChecksumError, MigrationRunner
 from sprsun_monitor.storage.models import (
+    VERIFIED_BOOL_FIELDS,
+    VERIFIED_FLOAT_FIELDS,
+    VERIFIED_INT_FIELDS,
     ConfigSnapshotRow,
+    DiagnosticsBucketRow,
+    DiagnosticsReport,
+    DiagnosticsSummary,
+    DiagnosticsTierSummary,
+    FoulingBandStat,
+    FoulingDayRow,
     MigrationRecord,
     PollDiagnosticRow,
+    RelayBitStats,
+    StorageTimeoutError,
     StorageUnavailableError,
+    TelemetryBucketRow,
     TelemetryFastRow,
 )
 from sprsun_monitor.storage.repository import StorageRepository
 
 __all__ = [
     "ConfigSnapshotRow",
+    "DiagnosticsBucketRow",
+    "DiagnosticsReport",
+    "DiagnosticsSummary",
+    "DiagnosticsTierSummary",
+    "FoulingBandStat",
+    "FoulingDayRow",
     "MigrationChecksumError",
     "MigrationRecord",
     "MigrationRunner",
     "PollDiagnosticRow",
+    "RelayBitStats",
     "StorageRepository",
+    "StorageTimeoutError",
     "StorageUnavailableError",
+    "TelemetryBucketRow",
     "TelemetryFastRow",
+    "VERIFIED_BOOL_FIELDS",
+    "VERIFIED_FLOAT_FIELDS",
+    "VERIFIED_INT_FIELDS",
 ]
