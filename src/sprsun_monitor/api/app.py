@@ -1,0 +1,134 @@
+"""Read-only FastAPI application factory with pooled TimescaleDB lifespan."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import psycopg_pool
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+
+from sprsun_monitor.api.routes import router as api_router
+from sprsun_monitor.config import ApiConfig, DatabaseConfig, PollerConfig
+from sprsun_monitor.registers.loader import load_register_map
+from sprsun_monitor.registers.schema import RegisterMap
+from sprsun_monitor.storage.models import StorageTimeoutError, StorageUnavailableError
+from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class CacheControlStaticFiles(StaticFiles):
+    """StaticFiles mount applying long-lived immutable caching for vendored assets."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            normalized = path.lstrip("/")
+            if normalized.startswith("vendor/"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def create_app(
+    *,
+    repo: Any | None = None,
+    reg_map: RegisterMap | None = None,
+    api_cfg: ApiConfig | None = None,
+    db_cfg: DatabaseConfig | None = None,
+    fast_interval_s: float | None = None,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+    static_dir: Path | None = None,
+) -> FastAPI:
+    """Create the read-only FastAPI dashboard and query service."""
+    resolved_api_cfg = api_cfg or ApiConfig()
+    resolved_db_cfg = db_cfg or DatabaseConfig()
+    resolved_reg_map = reg_map or load_register_map(resolved_api_cfg.registers_path)
+    resolved_fast_interval = (
+        fast_interval_s if fast_interval_s is not None else PollerConfig().fast_interval_s
+    )
+    resolved_static_dir = static_dir or _STATIC_DIR
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        pool: psycopg_pool.ConnectionPool[Any] | None = None
+        if repo is not None:
+            app.state.repo = repo
+        else:
+            options = (
+                f"-c statement_timeout={resolved_api_cfg.statement_timeout_ms} "
+                "-c default_transaction_read_only=on"
+            )
+            pool = psycopg_pool.ConnectionPool(
+                conninfo=resolved_db_cfg.build_dsn(),
+                min_size=resolved_api_cfg.pool_min_size,
+                max_size=resolved_api_cfg.pool_max_size,
+                timeout=resolved_api_cfg.pool_timeout_s,
+                open=True,
+                kwargs={
+                    "autocommit": True,
+                    "connect_timeout": resolved_db_cfg.connect_timeout_s,
+                    "options": options,
+                },
+            )
+            app.state.repo = ReadOnlyStorageRepository(pool)
+
+        try:
+            yield
+        finally:
+            if pool is not None:
+                pool.close()
+
+    app = FastAPI(
+        title="Sprsun Select CGK-025V3L Monitor",
+        description="Read-only telemetry, virtual energy, and diagnostic query API.",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.repo = repo
+    app.state.reg_map = resolved_reg_map
+    app.state.api_cfg = resolved_api_cfg
+    app.state.fast_interval_s = resolved_fast_interval
+    app.state.now_fn = now_fn
+
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    @app.exception_handler(StorageTimeoutError)
+    def _handle_storage_timeout(_request: Request, exc: StorageTimeoutError) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": str(exc)})
+
+    @app.exception_handler(StorageUnavailableError)
+    def _handle_storage_unavailable(
+        _request: Request, exc: StorageUnavailableError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(ValueError)
+    def _handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    app.include_router(api_router)
+
+    @app.get("/", include_in_schema=False)
+    def serve_index() -> FileResponse:
+        index_path = resolved_static_dir / "index.html"
+        if not index_path.is_file():
+            raise HTTPException(status_code=404, detail="Dashboard UI not installed")
+        return FileResponse(index_path, headers={"Cache-Control": "no-cache"})
+
+    app.mount(
+        "/static",
+        CacheControlStaticFiles(directory=resolved_static_dir, check_dir=False),
+        name="static",
+    )
+
+    return app

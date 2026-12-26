@@ -1,0 +1,617 @@
+"""Offline unit tests for the read-only Phase 3 FastAPI service."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from sprsun_monitor.api import create_app
+from sprsun_monitor.config import ApiConfig
+from sprsun_monitor.energy.integrator import evaluate_basis_energy
+from sprsun_monitor.energy.models import (
+    BasisIntegrals,
+    EnergyBucket,
+    EnergySummary,
+    PowerCalibration,
+)
+from sprsun_monitor.registers.schema import RegisterMap
+from sprsun_monitor.storage.models import (
+    ConfigSnapshotRow,
+    DiagnosticsReport,
+    DiagnosticsSummary,
+    DiagnosticsTierSummary,
+    FoulingBandStat,
+    FoulingDayRow,
+    PollDiagnosticRow,
+    RelayBitStats,
+    StorageTimeoutError,
+    StorageUnavailableError,
+    TelemetryBucketRow,
+    TelemetryFastRow,
+)
+
+NOW_UTC = datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
+
+
+class FakeReadRepository:
+    """In-memory fake implementing `ReadOnlyStorageRepository` for offline API tests."""
+
+    def __init__(self) -> None:
+        self.db_ok = True
+        self.schema_ok = True
+        self.raise_error: Exception | None = None
+        self.calibration = PowerCalibration(
+            name="default",
+            pump_min_w=93.0,
+            pump_var_w=0.0,
+            updated_at=NOW_UTC - timedelta(hours=1),
+            notes="Speed 3 fixed pump",
+        )
+        self.latest_telemetry: TelemetryFastRow | None = None
+        self.latest_diagnostic: PollDiagnosticRow | None = None
+        self.raw_rows: list[TelemetryFastRow] = []
+        self.bucket_rows: list[TelemetryBucketRow] = []
+        self.fouling_rows: list[FoulingDayRow] = []
+        self.snapshots: list[ConfigSnapshotRow] = []
+        self.diagnostics_report: DiagnosticsReport | None = None
+        self.last_calls: dict[str, Any] = {}
+
+    def _check(self) -> None:
+        if self.raise_error is not None:
+            raise self.raise_error
+
+    def ping(self) -> tuple[bool, bool]:
+        self._check()
+        return (self.db_ok, self.schema_ok)
+
+    def get_active_calibration(self) -> PowerCalibration:
+        self._check()
+        return self.calibration
+
+    def fetch_latest_telemetry(self) -> TelemetryFastRow | None:
+        self._check()
+        return self.latest_telemetry
+
+    def fetch_latest_diagnostic(
+        self, tier: Literal["fast", "slow"] = "fast"
+    ) -> PollDiagnosticRow | None:
+        self._check()
+        self.last_calls["latest_diag_tier"] = tier
+        return self.latest_diagnostic
+
+    def query_telemetry_raw(self, start: datetime, end: datetime) -> list[TelemetryFastRow]:
+        self._check()
+        self.last_calls["telemetry_raw"] = (start, end)
+        return list(self.raw_rows)
+
+    def query_telemetry_bucketed(
+        self,
+        start: datetime,
+        end: datetime,
+        bucket: Literal["5m", "15m", "1h", "1d"],
+        *,
+        tz: str | None = None,
+    ) -> list[TelemetryBucketRow]:
+        self._check()
+        self.last_calls["telemetry_bucketed"] = (start, end, bucket, tz)
+        return list(self.bucket_rows)
+
+    def query_energy(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
+        model: Literal["vi", "direct"] | None = None,
+        tz: str | None = None,
+    ) -> EnergySummary:
+        self._check()
+        self.last_calls["energy"] = (start, end, bucket, model, tz)
+        cal = self.calibration
+        selected_model = model or cal.default_comp_model
+        basis = BasisIntegrals(
+            valid_hours=1.0,
+            compressor_run_hours=0.8,
+            motor_kwh_raw=1.2,
+            motor_vi_kvah=1.3,
+            fan_on_hours=0.8,
+            fan_cubic_hours=0.2,
+            pump_on_hours=1.0,
+            pump_cubic_hours=1.0,
+        )
+        totals = evaluate_basis_energy(basis, cal)
+        buckets = (
+            []
+            if bucket == "raw"
+            else [
+                EnergyBucket(
+                    bucket_start=start,
+                    bucket_end=start + timedelta(hours=1),
+                    energy=totals,
+                    valid_hours=1.0,
+                    coverage_pct=100.0,
+                    sample_count=144,
+                    gap_capped_count=0,
+                    compressor_run_hours=0.8,
+                    avg_inlet_temp_c=31.0,
+                    avg_outlet_temp_c=36.0,
+                    avg_outdoor_temp_c=1.0,
+                    avg_hot_water_temp_c=40.0,
+                    avg_comp_speed_rps=48.0,
+                    avg_poll_latency_ms=110.0,
+                )
+            ]
+        )
+        return EnergySummary(
+            start=start,
+            end=end,
+            model=selected_model,
+            bucket=bucket,
+            totals=totals,
+            valid_hours=1.0,
+            coverage_pct=100.0,
+            sample_count=144,
+            gap_capped_count=0,
+            compressor_run_hours=0.8,
+            buckets=buckets,
+        )
+
+    def query_fouling_daily(
+        self,
+        start: datetime,
+        end: datetime,
+        raw_bands: Sequence[tuple[str, float, float]],
+        *,
+        model: Literal["vi", "direct"],
+        tz: str,
+        min_samples: int = 10,
+    ) -> list[FoulingDayRow]:
+        self._check()
+        self.last_calls["fouling"] = (start, end, list(raw_bands), model, tz, min_samples)
+        return list(self.fouling_rows)
+
+    def query_diagnostics(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        bucket: Literal["15m", "1h", "1d"],
+        tz: str | None = None,
+        error_limit: int = 50,
+    ) -> DiagnosticsReport:
+        self._check()
+        self.last_calls["diagnostics"] = (start, end, bucket, tz, error_limit)
+        if self.diagnostics_report is not None:
+            return self.diagnostics_report
+        return DiagnosticsReport(
+            start=start,
+            end=end,
+            bucket=bucket,
+            summary=DiagnosticsSummary(
+                fast=DiagnosticsTierSummary(),
+                slow=DiagnosticsTierSummary(),
+            ),
+            series=[],
+            recent_errors=[],
+        )
+
+    def query_config_snapshots(
+        self,
+        *,
+        limit: int = 30,
+        reason: Literal["startup", "changed", "audit"] | None = None,
+    ) -> list[ConfigSnapshotRow]:
+        self._check()
+        self.last_calls["config_snapshots"] = (limit, reason)
+        return list(self.snapshots)
+
+
+def _sample_row(
+    ts: datetime,
+    *,
+    gap_capped: bool = False,
+    mask0: int | None = (1 << 6) | (1 << 8),
+    mask178: int | None = (1 << 1),
+) -> TelemetryFastRow:
+    return TelemetryFastRow(
+        ts=ts,
+        inlet_temp_c=31.0,
+        outlet_temp_c=36.0,
+        outdoor_temp_c=1.5,
+        hot_water_temp_c=38.0,
+        coil_temp_c=-2.0,
+        discharge_gas_temp_c=67.0,
+        suction_gas_temp_c=2.0,
+        evaporation_temp_c=-4.5,
+        suction_superheat_k=6.5,
+        discharge_pressure_bar=21.0,
+        suction_pressure_bar=6.0,
+        fan_output_pct=55.0,
+        pump_output_pct=100.0,
+        comp_req_capacity_pct=60.0,
+        comp_act_capacity_pct=58.0,
+        comp_act_speed_rps=48.0,
+        motor_power_kw=1.4,
+        motor_voltage_v=136,
+        motor_current_a=5.9,
+        dc_fan1_feedback_rpm=0,
+        dc_fan2_feedback_rpm=450,
+        do2_fan_low_speed=True,
+        do6_crank_heater=False,
+        candidates={"unit_status_candidate": 1, "drive_temp_candidate": 26.5},
+        raw_fc02_0_14_mask=mask0,
+        raw_fc02_178_186_mask=mask178,
+        gap_capped=gap_capped,
+        poll_latency_ms=115.0,
+    )
+
+
+def _make_client(
+    fw2325_mock_register_map: RegisterMap,
+    repo: FakeReadRepository | None = None,
+) -> tuple[TestClient, FakeReadRepository]:
+    fake = repo or FakeReadRepository()
+    api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+    app = create_app(
+        repo=fake,
+        reg_map=fw2325_mock_register_map,
+        api_cfg=api_cfg,
+        fast_interval_s=25.0,
+        now_fn=lambda: NOW_UTC,
+    )
+    return TestClient(app), fake
+
+
+def test_api_routes_are_strictly_get_only(fw2325_mock_register_map: RegisterMap) -> None:
+    app = create_app(
+        repo=FakeReadRepository(),
+        reg_map=fw2325_mock_register_map,
+        api_cfg=ApiConfig(_env_file=None),  # type: ignore[call-arg]
+    )
+    forbidden = {"POST", "PUT", "PATCH", "DELETE"}
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            assert not (route.methods & forbidden), f"Write method on {route.path}: {route.methods}"
+
+
+def test_health_ok_and_degraded(fw2325_mock_register_map: RegisterMap) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+    repo.latest_telemetry = _sample_row(NOW_UTC - timedelta(seconds=12))
+
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["db_ok"] is True
+    assert body["schema_ok"] is True
+    assert body["sample_age_s"] == pytest.approx(12.0)
+
+    # Schema not migrated yet -> 503 degraded
+    repo.schema_ok = False
+    res_schema = client.get("/health")
+    assert res_schema.status_code == 503
+    assert res_schema.json()["status"] == "degraded"
+    assert res_schema.json()["db_ok"] is True
+    assert res_schema.json()["schema_ok"] is False
+
+    # DB unreachable / timeout -> 503 degraded
+    repo.schema_ok = True
+    repo.raise_error = StorageTimeoutError("timeout")
+    res_down = client.get("/health")
+    assert res_down.status_code == 503
+    assert res_down.json()["status"] == "degraded"
+    assert res_down.json()["db_ok"] is False
+
+
+def test_metadata_series_keys_plotted_candidates_and_fc02_fallback(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, _repo = _make_client(fw2325_mock_register_map)
+    res = client.get("/api/v1/metadata")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["display_timezone"] == "Europe/Warsaw"
+    assert data["fast_interval_s"] == 25.0
+    assert len(data["fouling_bands_kw"]) == 3
+
+    reg_by_key = {r["key"]: r for r in data["registers"]}
+    assert reg_by_key["inlet_temp"]["series_key"] == "inlet_temp_c"
+    assert reg_by_key["compressor_actual_speed_rps"]["series_key"] == "comp_act_speed_rps"
+    # Fix #3: plotted candidates map explicitly to TelemetrySeriesPayload keys
+    assert reg_by_key["unit_status_candidate"]["series_key"] == "unit_status_candidate"
+    assert reg_by_key["drive_temp_candidate"]["series_key"] == "drive_temp_candidate"
+    # Unplotted registers keep series_key = None
+    assert reg_by_key["motor_power_kw"]["series_key"] is None
+    assert reg_by_key["dc_fan2_feedback_rpm"]["series_key"] is None
+    assert reg_by_key["rtc_year"]["series_key"] is None
+    assert reg_by_key["do2_fan_low_speed"]["series_key"] is None
+
+    # 24 ordered FC02 bits (0..14 + 178..186) with synthetic fallback for unmapped bits
+    assert len(data["fc02_bits"]) == 24
+    bits_by_addr = {b["address"]: b for b in data["fc02_bits"]}
+    assert bits_by_addr[6]["key"] == "do2_fan_low_speed"
+    assert bits_by_addr[6]["verified"] is True
+    assert bits_by_addr[0]["key"] == "fc02_0"
+    assert bits_by_addr[0]["label"] == "FC02@0"
+    assert bits_by_addr[179]["key"] == "fc02_179"
+    assert bits_by_addr[179]["bit_offset"] == 1
+
+
+def test_live_empty_active_stale_and_nullable_masks(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Empty DB returns 200 with has_data=False and is_stale=True
+    empty = client.get("/api/v1/live")
+    assert empty.status_code == 200
+    body = empty.json()
+    assert body["has_data"] is False
+    assert body["is_stale"] is True
+    assert body["candidates"] == {}
+    assert body["fc02"] == {}
+    assert body["power_w"] is None
+
+    # Active sample with nullable 178..186 mask
+    repo.latest_telemetry = _sample_row(
+        NOW_UTC - timedelta(seconds=120),
+        mask0=(1 << 6) | (1 << 8),
+        mask178=None,
+    )
+    repo.latest_diagnostic = PollDiagnosticRow(
+        ts=NOW_UTC - timedelta(seconds=120),
+        tier="fast",
+        ok=True,
+        poll_latency_ms=115.0,
+        batches_count=5,
+    )
+    live = client.get("/api/v1/live?model=direct")
+    assert live.status_code == 200
+    data = live.json()
+    assert data["has_data"] is True
+    assert data["is_stale"] is True  # 120s > 90s
+    assert data["selected_model"] == "direct"
+    assert data["temperatures"]["delta_t_c"] == pytest.approx(5.0)
+    assert data["temperatures"]["dhw_minus_outlet_c"] == pytest.approx(2.0)
+    assert data["actuators"]["fan_rpm"] == pytest.approx(450.0)
+    assert data["power_w"]["pump_w"] == pytest.approx(93.0)
+    assert data["fc02"]["do2_fan_low_speed"] is True
+    assert data["fc02"]["do6_crank_heater"] is False
+    assert data["fc02"]["fc02_179"] is None
+    assert data["latest_diagnostic"]["tier"] == "fast"
+
+
+def test_telemetry_raw_and_bucketed_columnar_payloads(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+    repo.raw_rows = [
+        _sample_row(NOW_UTC - timedelta(seconds=50), gap_capped=False),
+        _sample_row(NOW_UTC - timedelta(seconds=25), gap_capped=True),
+    ]
+
+    raw_res = client.get("/api/v1/telemetry?preset=24h")
+    assert raw_res.status_code == 200
+    raw = raw_res.json()
+    assert raw["resolution"] == "raw"
+    assert raw["sample_count"] == 2
+    assert raw["gap_capped"] == [False, True]
+    assert raw["bucket_sample_counts"] is None
+    assert raw["series"]["delta_t_c"] == [5.0, 5.0]
+    assert raw["series"]["dhw_minus_outlet_c"] == [2.0, 2.0]
+    assert raw["series"]["unit_status_candidate"] == [1, 1]
+    assert raw["series"]["drive_temp_candidate"] == [26.5, 26.5]
+    assert raw["relays"]["mode"] == "stepped"
+    assert raw["relays"]["bits"]["do2_fan_low_speed"]["values"] == [1, 1]
+
+    # Bucketed 7d -> 15m duty_cycle with average-derived delta_t and bucket sample counts
+    repo.bucket_rows = [
+        TelemetryBucketRow(
+            bucket_start=NOW_UTC - timedelta(minutes=15),
+            bucket_end=NOW_UTC,
+            inlet_temp_c=30.0,
+            outlet_temp_c=34.5,
+            hot_water_temp_c=36.0,
+            basis=BasisIntegrals(
+                valid_hours=0.25,
+                compressor_run_hours=0.25,
+                motor_kwh_raw=0.3,
+                motor_vi_kvah=0.35,
+                pump_on_hours=0.25,
+                pump_cubic_hours=0.25,
+            ),
+            sample_count=36,
+            gap_capped_count=0,
+            fc02_bits={6: RelayBitStats(duty_pct=50.0, any_active=True)},
+        )
+    ]
+    buck_res = client.get("/api/v1/telemetry?preset=7d&model=direct")
+    assert buck_res.status_code == 200
+    buck = buck_res.json()
+    assert buck["resolution"] == "15m"
+    assert buck["gap_capped"] is None
+    assert buck["bucket_sample_counts"] == [36]
+    assert buck["series"]["delta_t_c"] == [4.5]
+    assert buck["series"]["dhw_minus_outlet_c"] == [1.5]
+    assert buck["series"]["unit_status_candidate"] is None
+    assert buck["series"]["drive_temp_candidate"] is None
+    assert buck["series"]["power_pump_w"] == [93.0]
+    assert buck["relays"]["mode"] == "duty_cycle"
+    assert buck["relays"]["bits"]["do2_fan_low_speed"]["duty_pct"] == [50.0]
+    assert buck["relays"]["bits"]["do2_fan_low_speed"]["any_active"] == [True]
+
+
+def test_energy_fouling_diagnostics_snapshots_and_calibration(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Energy: bucket=raw allowed on season (180d)
+    en_res = client.get("/api/v1/energy?preset=season&bucket=raw&model=direct&tz=Europe/Warsaw")
+    assert en_res.status_code == 200
+    en = en_res.json()
+    assert en["bucket"] == "raw"
+    assert en["model"] == "direct"
+    assert en["tz"] == "Europe/Warsaw"
+    assert en["buckets"] == []
+
+    # Fouling: rejects 24h, accepts season, inverts bands
+    assert client.get("/api/v1/fouling?preset=24h").status_code == 422
+    repo.fouling_rows = [
+        FoulingDayRow(
+            day_start=NOW_UTC - timedelta(days=1),
+            avg_outdoor_temp_c=-2.0,
+            bands={
+                "low": FoulingBandStat(median_delta_t_c=4.7, sample_count=15),
+                "mid": FoulingBandStat(median_delta_t_c=None, sample_count=4),
+                "high": FoulingBandStat(median_delta_t_c=5.5, sample_count=20),
+            },
+        )
+    ]
+    foul_res = client.get("/api/v1/fouling?preset=season&min_samples=10")
+    assert foul_res.status_code == 200
+    foul = foul_res.json()
+    assert foul["series"]["low"]["median_delta_t_c"] == [4.7]
+    assert foul["series"]["mid"]["median_delta_t_c"] == [None]
+    assert len(repo.last_calls["fouling"][2]) == 3
+
+    # Diagnostics: empty tiers report ok_rate_pct = None
+    diag_res = client.get("/api/v1/diagnostics?preset=24h")
+    assert diag_res.status_code == 200
+    diag = diag_res.json()
+    assert diag["bucket"] == "1h"
+    assert diag["summary"]["fast"]["ok_rate_pct"] is None
+    assert diag["summary"]["slow"]["ok_rate_pct"] is None
+
+    # Config snapshots diff enrichment (mapped + unmapped + optional old)
+    repo.snapshots = [
+        ConfigSnapshotRow(
+            ts=NOW_UTC,
+            fingerprint="fp1",
+            reason="changed",
+            blocks={},
+            diff={
+                "fc3:188": {"old": 300, "new": 315},
+                "fc3:42": {"new": 7},
+            },
+            poll_latency_ms=85.0,
+            recovered_retries=0,
+        )
+    ]
+    snap_res = client.get("/api/v1/config-snapshots?limit=10&reason=changed")
+    assert snap_res.status_code == 200
+    items = snap_res.json()["items"]
+    assert len(items) == 1
+    diffs = {d["address_key"]: d for d in items[0]["diff"]}
+    assert diffs["fc3:188"]["key"] == "inlet_temp"
+    assert diffs["fc3:188"]["old_decoded"] == pytest.approx(30.0)
+    assert diffs["fc3:188"]["new_decoded"] == pytest.approx(31.5)
+    assert diffs["fc3:42"]["key"] is None
+    assert diffs["fc3:42"]["name"] == "FC03@42"
+    assert diffs["fc3:42"]["old_raw"] is None
+    assert diffs["fc3:42"]["new_decoded"] == 7
+
+    # Calibration endpoint
+    cal_res = client.get("/api/v1/calibration")
+    assert cal_res.status_code == 200
+    assert cal_res.json()["pump_min_w"] == pytest.approx(93.0)
+    assert cal_res.json()["notes"] == "Speed 3 fixed pump"
+
+
+def test_explicit_span_caps_validation_and_error_handlers(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Fix #2: explicit resolution/bucket span caps
+    # Telemetry raw > 48h -> 422; raw == 48h -> 200
+    t_end = NOW_UTC.isoformat()
+    t_49h = (NOW_UTC - timedelta(hours=49)).isoformat()
+    t_48h = (NOW_UTC - timedelta(hours=48)).isoformat()
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_49h, "end": t_end, "resolution": "raw"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_48h, "end": t_end, "resolution": "raw"})
+        .status_code
+        == 200
+    )
+
+    # Telemetry 5m > 14d -> 422; 15m > 45d -> 422; 1h > 180d -> 422
+    t_15d = (NOW_UTC - timedelta(days=15)).isoformat()
+    t_46d = (NOW_UTC - timedelta(days=46)).isoformat()
+    t_181d = (NOW_UTC - timedelta(days=181)).isoformat()
+    t_401d = (NOW_UTC - timedelta(days=401)).isoformat()
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_15d, "end": t_end, "resolution": "5m"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_46d, "end": t_end, "resolution": "15m"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_181d, "end": t_end, "resolution": "1h"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/telemetry", params={"start": t_401d, "end": t_end, "resolution": "1d"})
+        .status_code
+        == 422
+    )
+
+    # Energy explicit bucket caps (15m <= 45d, 1h <= 180d, raw <= 400d)
+    assert (
+        client.get("/api/v1/energy", params={"start": t_46d, "end": t_end, "bucket": "15m"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/energy", params={"start": t_181d, "end": t_end, "bucket": "1h"})
+        .status_code
+        == 422
+    )
+    t_399d = (NOW_UTC - timedelta(days=399)).isoformat()
+    assert (
+        client.get(
+            "/api/v1/energy",
+            params={"start": t_399d, "end": t_end, "bucket": "raw"},
+        ).status_code
+        == 200
+    )
+
+    # Diagnostics explicit bucket caps (15m <= 45d, 1h <= 180d)
+    assert (
+        client.get("/api/v1/diagnostics", params={"start": t_46d, "end": t_end, "bucket": "15m"})
+        .status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/diagnostics", params={"start": t_181d, "end": t_end, "bucket": "1h"})
+        .status_code
+        == 422
+    )
+
+    # Invalid tz (ZoneInfoNotFoundError -> 422), conflicting preset+start -> 422, end without start
+    assert client.get("/api/v1/telemetry?preset=24h&tz=Invalid/Zone").status_code == 422
+    assert (
+        client.get("/api/v1/telemetry", params={"preset": "24h", "start": t_48h}).status_code == 422
+    )
+    assert client.get("/api/v1/telemetry", params={"end": t_end}).status_code == 422
+
+    # Fix #1: MRO exception handler dispatch: Timeout -> 504, Unavailable -> 503
+    repo.raise_error = StorageTimeoutError("query timed out")
+    assert client.get("/api/v1/calibration").status_code == 504
+
+    repo.raise_error = StorageUnavailableError("db down")
+    assert client.get("/api/v1/calibration").status_code == 503
