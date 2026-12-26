@@ -615,3 +615,23 @@ def test_explicit_span_caps_validation_and_error_handlers(
 
     repo.raise_error = StorageUnavailableError("db down")
     assert client.get("/api/v1/calibration").status_code == 503
+
+
+def test_static_dashboard_and_vendored_echarts_cache_headers(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, _repo = _make_client(fw2325_mock_register_map)
+
+    index_res = client.get("/")
+    assert index_res.status_code == 200
+    assert index_res.headers.get("cache-control") == "no-cache"
+    assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
+
+    vendor_res = client.get("/static/vendor/echarts.min.js")
+    assert vendor_res.status_code == 200
+    assert vendor_res.headers.get("cache-control") == "public, max-age=31536000, immutable"
+    assert len(vendor_res.content) > 500_000
+
+    app_js = client.get("/static/app.js")
+    assert app_js.status_code == 200
+    assert app_js.headers.get("cache-control") == "no-cache"

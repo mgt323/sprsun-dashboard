@@ -31,7 +31,7 @@ class CacheControlStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope: Any) -> Response:
         response = await super().get_response(path, scope)
         if response.status_code == 200:
-            normalized = path.lstrip("/")
+            normalized = path.replace("\\", "/").lstrip("/")
             if normalized.startswith("vendor/"):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             else:
