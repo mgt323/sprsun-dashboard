@@ -1,0 +1,102 @@
+"""Tests for canonical `registers.yaml` validation and community CSV importer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from sprsun_monitor.modbus.types import FunctionCode
+from sprsun_monitor.registers.importer import import_csv_to_register_map
+from sprsun_monitor.registers.loader import load_register_map, save_register_map
+from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
+
+_STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+
+
+def test_starter_registers_yaml_validates_and_all_unverified() -> None:
+    reg_map = load_register_map(_STARTER_MAP)
+    assert reg_map.schema_version == 1
+    assert len(reg_map.registers) >= 15
+    assert all(not r.verified for r in reg_map.registers)
+
+
+def test_schema_rejects_duplicate_keys_and_32bit_overlap() -> None:
+    with pytest.raises(ValidationError, match="Duplicate register key"):
+        RegisterMap(
+            registers=[
+                RegisterDef(key="a", name="A", fc=3, address=0, data_type=DataType.UINT16),
+                RegisterDef(key="a", name="B", fc=3, address=1, data_type=DataType.UINT16),
+            ]
+        )
+
+    with pytest.raises(ValidationError, match="Address overlap"):
+        RegisterMap(
+            registers=[
+                RegisterDef(
+                    key="energy", name="Energy", fc=3, address=46, data_type=DataType.UINT32
+                ),
+                RegisterDef(key="clash", name="Clash", fc=3, address=47, data_type=DataType.UINT16),
+            ]
+        )
+
+
+def test_schema_rejects_invalid_fc_and_bool_combinations() -> None:
+    with pytest.raises(ValidationError, match="must use data_type 'bool'"):
+        RegisterDef(key="bad_coil", name="Bad", fc=1, address=0, data_type=DataType.UINT16)
+
+    with pytest.raises(ValidationError, match="cannot use data_type 'bool'"):
+        RegisterDef(key="bad_hr", name="Bad", fc=3, address=0, data_type=DataType.BOOL)
+
+
+def test_import_csv_semicolon_offset_and_preserves_verified(tmp_path: Path) -> None:
+    csv_file = tmp_path / "sprsun_ref.csv"
+    csv_file.write_text(
+        "Address;Type;Name;Data_Type;Scale;Unit;Notes\n"
+        "1;holding;Supply Water Temp;int16;0.1;°C;Outlet\n"
+        "2;holding;Outdoor Temp;;0.1;°C;Ambient\n"
+        "3;coil;Defrost Active;bool;1;;Flag\n"
+        "4;holding;Motor Power;uint16;1;W;Inverter\n",
+        encoding="utf-8",
+    )
+
+    existing = RegisterMap(
+        registers=[
+            RegisterDef(
+                key="supply_verified",
+                name="Supply Water Temp (Verified)",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=0,
+                data_type=DataType.INT16,
+                scale=0.1,
+                unit="°C",
+                verified=True,
+                source="live-panel",
+            )
+        ]
+    )
+
+    report = import_csv_to_register_map(
+        csv_file,
+        source="remcovn/ha-sprsun-modbus",
+        address_offset=-1,
+        existing=existing,
+    )
+    assert report.preserved_verified_count == 1
+    assert report.imported_count == 3
+    assert len(report.skipped_rows) == 1  # row at doc addr 1 -> 0 overlaps verified entry
+
+    verified = report.register_map.by_key("supply_verified")
+    assert verified is not None and verified.verified is True
+
+    outdoor = report.register_map.by_fc_address(FunctionCode.HOLDING_REGISTERS, 1)
+    assert outdoor is not None
+    assert outdoor.data_type == DataType.INT16  # inferred from temperature
+    assert outdoor.doc_address == 2
+    assert outdoor.verified is False
+
+    out_yaml = tmp_path / "out.yaml"
+    save_register_map(report.register_map, out_yaml)
+    reloaded = load_register_map(out_yaml)
+    assert len(reloaded.registers) == 4
