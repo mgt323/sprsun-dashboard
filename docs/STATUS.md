@@ -2,10 +2,10 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-2/core-pipeline`
-- **Current phase:** Phase 2 — Core Pipeline (Live Verification / Pending Merge)
-- **Operational status:** `timescaledb` + `poller` healthy and ingesting live data on `2026-12-26`
-- **Last updated:** `2026-12-26`
+- **Active branch:** `phase-3/visualization-query-layer`
+- **Current phase:** Phase 3 — Visualization & Query Layer (Implemented & Live-Verified / Pending Merge)
+- **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
+- **Last updated:** `2026-12-27`
 
 ## 2. Project Roadmap (Phases 0–4)
 
@@ -13,8 +13,8 @@
 | :--- | :--- | :--- | :--- |
 | **Phase 0 — Hardware, Gateway & Network Prep** | Elfin-EW11 switched to local Modbus TCP (`192.168.0.207:502`, `19200 8N2 Half-Duplex`, Unit ID `1`); OEM `netp` cloud channel removed (eliminating 1 Hz RS485 polling contention). | **Done** *(network hardening open)* | Local Modbus TCP stable; pending EW11 Telnet (port 23) disable, default `admin/admin` password change, and router WAN egress block on EW11 MAC. |
 | **Phase 1 — Read-Only Discovery & Register Mapping** | `sprsun_monitor` CLI (`scan`, `diff`, `read`, `record`, `replay`, `compare`, `validate`, `import-csv`), AST zero-write guard, verified Carel FW 2325 register map. | **Done** | `src/sprsun_monitor/{modbus,registers,recording,discovery,cli}/`, `tests/test_readonly_guard.py`, `config/registers.yaml`. |
-| **Phase 2 — Core Pipeline (Poller, TimescaleDB & Virtual Energy Model)** | Two-tier poller (`25 s` fast / `900 s` slow), transactional SQL migrations (`001_initial_schema.sql`), `telemetry_fast` hypertable with linear trapezoidal basis integrals (`max_gap_s = 300 s`), `poll_diagnostics`, `config_snapshots`, `power_calibration`, Docker Compose stack, `sprsun poll` / `db` / `energy` CLI. | **In Progress** *(Live Verification / Pending Merge)* | `docs/designs/phase2_core_pipeline.md`, `src/sprsun_monitor/{energy,poller,storage}/`, `migrations/001_initial_schema.sql`, `Dockerfile`, `docker-compose.yml`, `tests/test_timescaledb_integration.py`. Exit: pass `@pytest.mark.integration` and merge `phase-2/core-pipeline` into `main`. |
-| **Phase 3 — Visualization & Query Layer** | Lightweight **FastAPI** HTTP/JSON API importing `StorageRepository` and `energy/integrator.py` directly (zero SQL power/energy formula duplication), serving a **single-file HTML/JS dashboard** (**ECharts** or **uPlot**, zero Node/React build toolchain) on `sprsun_net`. Covers live telemetry (`B1–B9`, instantaneous power, compressor/fan/pump status), `B8 - B2` morning DHW-to-CO transient tracking, unpacked `FC02` relay timelines, `15m`/`1h`/`1d` kWh breakdowns, and poller/EW11 link diagnostics. Keeps direct TimescaleDB aggregation over `telemetry_fast` unless future data volume justifies Continuous Aggregates. | **Planned** | `api/` FastAPI service, single-file HTML dashboard, Docker Compose service on `sprsun_net`. |
+| **Phase 2 — Core Pipeline (Poller, TimescaleDB & Virtual Energy Model)** | Two-tier poller (`25 s` fast / `900 s` slow), transactional SQL migrations (`001_initial_schema.sql`), `telemetry_fast` hypertable with linear trapezoidal basis integrals (`max_gap_s = 300 s`), `poll_diagnostics`, `config_snapshots`, `power_calibration`, Docker Compose stack, `sprsun poll` / `db` / `energy` CLI. | **Done** | `docs/designs/phase2_core_pipeline.md`, `src/sprsun_monitor/{energy,poller,storage}/`, `migrations/001_initial_schema.sql`, `Dockerfile`, `docker-compose.yml`, `tests/test_timescaledb_integration.py` (merged via PR #2). |
+| **Phase 3 — Visualization & Query Layer** | Read-only **FastAPI** HTTP/JSON service (`api` container on `0.0.0.0:8080`) reusing `energy/integrator.py` and a pooled `ReadOnlyStorageRepository` (`default_transaction_read_only = on`, `15000 ms` timeout), serving a zero-build static **Apache ECharts 5.6.0** dashboard (`api/static/`). Covers live KPIs, synchronized telemetry with active-circulation `B8 - B2` DHW bleed highlights, stepped/duty-cycle `FC02` relay timelines, DST-safe local-time (`Europe/Warsaw`) daily kWh rollups, seasonal ΔT fouling load-band tracking, poller/EW11 diagnostics, `config_snapshots` diffs, and read-only calibration view. | **Done** *(Live-Verified / Pending Merge)* | `docs/designs/phase3_visualization_query_layer.md`, `src/sprsun_monitor/api/`, `src/sprsun_monitor/storage/read_repository.py`, `tests/test_api.py`, `docker-compose.yml` (`api` service). |
 | **Phase 4 — Analytics & AI Diagnostics** | Cycling/defrost/efficiency analysis, interactive `power_calibration` tuning / what-if previews hosted in the FastAPI web app, AI diagnostic reports & recommendations, and optional lightweight Python webhook alerts (with optional future thermal/COP modeling or physical DIN meter / smart-plug integration via `ext_power_w` / `ext_energy_kwh`). | **Planned** | `analytics/` package, FastAPI calibration/diagnostic endpoints & views, calibrated `power_calibration` constants, optional webhook alerting. |
 
 ## 3. Physical System & Ground-Truth Topology
@@ -66,6 +66,12 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-27 — Phase 3 Visualization & Query Layer Build & Live Verification
+
+- **Completed:** Implemented Stages 3.1–3.5 on `phase-3/visualization-query-layer`: added FastAPI/Uvicorn/`psycopg-pool`/`tzdata` dependencies, `ApiConfig` & `FoulingBand` with `validate_iana_timezone()`, `evaluate_instantaneous_power()` & `invert_comp_power_band_kw()` in `energy/integrator.py`, shared `VERIFIED_*_FIELDS` & `StorageTimeoutError(StorageUnavailableError)` hierarchy in `storage/models.py`, DST-safe `Europe/Warsaw` local-time `query_energy()` in `storage/repository.py`, pooled `ReadOnlyStorageRepository` in `storage/read_repository.py`, `GET`-only FastAPI service (`api/{metadata,schemas,routes,app}.py`) with explicit per-resolution/bucket span caps, `sprsun serve` and `sprsun energy --tz` CLI commands, zero-build static dashboard with locally vendored Apache ECharts `5.6.0` (`api/static/`), `api` Docker Compose service on `sprsun_net`, and isolated `sprsun_test` TimescaleDB integration tests.
+- **Verified / Live Observations:** `uv run ruff check src tests` (0 errors) and offline `uv run pytest -v` (66 passed, including AST zero-write guard, `GET`-only route guard, and wheel static-asset check). Built and started scoped `api` container (`docker compose build api` + `up -d api`): all three containers (`timescaledb`, `poller`, `api`) healthy with `poller` `RestartCount = 0`. Verified HTTP `200` and `Cache-Control` headers across `/`, `/static/vendor/echarts.min.js?v=5.6.0`, `/health`, and all `/api/v1/*` endpoints against live data. Passed both `@pytest.mark.integration` tests against isolated `sprsun_test` DB. Verified desktop (`1440×900`) and mobile (`375×812`) browser views with 0 console errors, 0 failed requests, 0 external network requests, confirmed active-circulation DHW bleed gating (overnight `B8 - B2 = 17.9 °C` with `Pump OFF` did not trigger false bleed warning), and polished ECharts grid spacing to prevent legend/axis overlap.
+- **Decisions / Caveats:** Preserved `001_initial_schema.sql` untouched (zero schema migrations). Guarded `tests/test_timescaledb_integration.py` against targeting the live `sprsun` DB (`SPRSUN_TEST_DB_URL` must point to `sprsun_test` unless `SPRSUN_ALLOW_LIVE_DB_TEST=1`). Normalized Starlette `StaticFiles` paths on Windows (`\` → `/`) so `/static/vendor/*` always emits `Cache-Control: public, max-age=31536000, immutable`.
 
 ### 2026-12-26 — Phase 2 Core Pipeline Build & Live Docker Startup
 

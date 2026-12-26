@@ -46,6 +46,34 @@ uv run sprsun db migrate
 uv run sprsun db status
 ```
 
+## Phase 3 Dashboard & Query API
+
+Phase 3 adds a strictly read-only **FastAPI** service and zero-build static **Apache ECharts 5.6.0**
+dashboard (`api` container on `sprsun_net`, port `8080`) with no external CDN requests. It reuses
+`energy/integrator.py` and `storage/` directly over a pooled PostgreSQL connection configured with
+`default_transaction_read_only = on` and `statement_timeout = 15000 ms`.
+
+- **Docker Compose (full stack):** `docker compose up -d` starts `timescaledb`, `poller`, and `api`.
+  To rebuild/start only the dashboard while leaving a live `poller` untouched:
+  ```powershell
+  docker compose build api; if ($?) { docker compose up -d api }
+  ```
+- **Access:** Open `http://<host>:8080` from desktop or mobile browsers on your home LAN (or
+  remotely over Tailscale VPN; do **not** port-forward port `8080` to the public internet).
+- **Local dev server:**
+  ```powershell
+  uv run sprsun serve --host 127.0.0.1 --port 8080 --display-tz Europe/Warsaw
+  ```
+- **Local-time daily CLI energy rollups:**
+  ```powershell
+  uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
+  ```
+- **Environment variables (`.env`):**
+  - `SPRSUN_API_HOST` (default `0.0.0.0`)
+  - `SPRSUN_API_PORT` (default `8080`)
+  - `SPRSUN_API_DISPLAY_TIMEZONE` (default `Europe/Warsaw`, used for local-time `1d` buckets and UI formatting)
+  - `SPRSUN_API_STATEMENT_TIMEOUT_MS` (default `15000`, separate from the poller's `5000 ms` timeout)
+
 ## Retroactive Virtual Power Calibration
 
 `telemetry_fast` stores linear pre-integrated trapezoidal basis columns with a gap cap
@@ -113,15 +141,20 @@ Default unit tests are strictly offline (no Docker or live hardware required):
 uv run ruff check src tests; if ($?) { uv run pytest -v }
 ```
 
-Opt-in TimescaleDB end-to-end integration tests require Docker:
+Opt-in TimescaleDB end-to-end integration tests require Docker and MUST target an isolated
+`sprsun_test` database (never the live `sprsun` database actively written by `poller`; the test
+suite includes a safety guard that fails if the target DB name is `sprsun` unless
+`SPRSUN_ALLOW_LIVE_DB_TEST=1` is explicitly set):
 
 ```powershell
-docker compose up -d --wait timescaledb; if ($?) { $env:SPRSUN_TEST_DB_URL = "postgresql://sprsun:<password>@127.0.0.1:5432/sprsun"; uv run pytest -m integration -v }
+docker compose exec timescaledb psql -U sprsun -d postgres -c "CREATE DATABASE sprsun_test;"
+$env:SPRSUN_TEST_DB_URL = "postgresql://sprsun:<password>@127.0.0.1:5432/sprsun_test"
+uv run pytest -m integration -v
 ```
 
 ## Roadmap
 
 - **Phase 1:** Safe discovery, live diff, JSONL recording/replay, canonical `registers.yaml`.
-- **Phase 2 (this repo):** Two-tier read-only `poller/`, `storage/` (TimescaleDB hypertables + migrations), `energy/` (virtual power model + gap-capped trapezoidal basis integration), Docker Compose stack.
-- **Phase 3:** Continuous Aggregates, Grafana dashboards & API.
-- **Phase 4:** AI diagnostics & efficiency analysis.
+- **Phase 2:** Two-tier read-only `poller/`, `storage/` (TimescaleDB hypertables + migrations), `energy/` (virtual power model + gap-capped trapezoidal basis integration), Docker Compose stack.
+- **Phase 3 (this repo):** Read-only FastAPI query layer (`api/`, pooled `ReadOnlyStorageRepository`, local-time DST-safe daily rollups, season ΔT fouling watchpoint) and zero-build static dashboard with locally vendored Apache ECharts 5.6.0.
+- **Phase 4:** Interactive calibration tuning, multivariate COP/fouling analytics, AI diagnostics & alerting.
