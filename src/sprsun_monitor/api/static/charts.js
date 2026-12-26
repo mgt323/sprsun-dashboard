@@ -497,7 +497,7 @@ export class DashboardCharts {
         grid: {
           left: 48,
           right: showRefrigerant ? 96 : 52,
-          top: 34,
+          top: 52,
           bottom: 44,
         },
         xAxis: {
@@ -631,7 +631,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 54, right: 52, top: 34, bottom: 44 },
+        grid: { left: 54, right: 56, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
@@ -756,7 +756,7 @@ export class DashboardCharts {
             },
           },
           legend: { show: false },
-          grid: { left: 170, right: 20, top: 14, bottom: 44 },
+          grid: { left: 12, right: 20, top: 14, bottom: 44, containLabel: true },
           xAxis: {
             type: "time",
             axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
@@ -770,6 +770,8 @@ export class DashboardCharts {
             axisLabel: {
               color: theme.muted,
               fontSize: 10,
+              width: 145,
+              overflow: "truncate",
               formatter: (val) => {
                 const idx = Math.round(val / trackStep);
                 return trackLabels[idx] || "";
@@ -849,7 +851,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 50, right: 20, top: 34, bottom: 44 },
+        grid: { left: 50, right: 20, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
@@ -953,7 +955,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 52, right: 52, top: 34, bottom: 52 },
+        grid: { left: 52, right: 52, top: 52, bottom: 52 },
         xAxis: {
           type: "category",
           data: labels,
@@ -1078,7 +1080,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 52, right: 52, top: 34, bottom: 48 },
+        grid: { left: 52, right: 52, top: 52, bottom: 48 },
         xAxis: {
           type: "category",
           data: days,
@@ -1165,7 +1167,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 56, right: 48, top: 34, bottom: 32 },
+        grid: { left: 56, right: 48, top: 52, bottom: 32 },
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
