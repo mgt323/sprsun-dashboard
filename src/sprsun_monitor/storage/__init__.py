@@ -20,6 +20,7 @@ from sprsun_monitor.storage.models import (
     TelemetryBucketRow,
     TelemetryFastRow,
 )
+from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
 from sprsun_monitor.storage.repository import StorageRepository
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "MigrationRecord",
     "MigrationRunner",
     "PollDiagnosticRow",
+    "ReadOnlyStorageRepository",
     "RelayBitStats",
     "StorageRepository",
     "StorageTimeoutError",
