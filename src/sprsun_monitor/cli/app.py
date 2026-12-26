@@ -16,6 +16,11 @@ from rich.live import Live
 from rich.table import Table
 
 from sprsun_monitor.config import ConnectionConfig, ScanRange, parse_range_spec
+from sprsun_monitor.discovery.compare import (
+    CompareEntry,
+    compare_jsonl_files,
+    parse_cycle_selector,
+)
 from sprsun_monitor.discovery.diff import AddressDelta, LiveDiffEngine
 from sprsun_monitor.discovery.reader import RegisterReader
 from sprsun_monitor.discovery.scanner import AdaptiveSafeScanner, ScanOptions
@@ -531,3 +536,153 @@ def import_csv_cmd(
     )
     for msg in report.skipped_rows[:10]:
         console.print(f"[yellow]  skipped: {msg}[/yellow]")
+
+
+def _render_compare_bits_table(
+    entries: list[CompareEntry],
+    label_a: str,
+    label_b: str,
+) -> Table:
+    table = Table(title=f"Bit Comparison (FC01/FC02) — {len(entries)} address(es)")
+    table.add_column("FC", style="cyan", no_wrap=True)
+    table.add_column("Addr", justify="right")
+    table.add_column("Signal", style="bold")
+    table.add_column(f"A ({label_a})", justify="center")
+    table.add_column(f"B ({label_b})", justify="center")
+    table.add_column("Transition", justify="center")
+
+    for e in entries:
+        a_bool = bool(e.value_a)
+        b_bool = bool(e.value_b)
+        a_str = "[green]ON (1)[/green]" if a_bool else "[dim]OFF (0)[/dim]"
+        b_str = "[green]ON (1)[/green]" if b_bool else "[dim]OFF (0)[/dim]"
+        if a_bool and not b_bool:
+            trans = "[red]1 → 0[/red]"
+        elif not a_bool and b_bool:
+            trans = "[green]0 → 1[/green]"
+        else:
+            trans = "[dim]=[/dim]"
+        table.add_row(f"FC{int(e.fc):02d}", str(e.address), e.key or "-", a_str, b_str, trans)
+    return table
+
+
+def _render_compare_regs_table(
+    entries: list[CompareEntry],
+    label_a: str,
+    label_b: str,
+) -> Table:
+    table = Table(title=f"Register Comparison (FC03/FC04) — {len(entries)} address(es)")
+    table.add_column("FC", style="cyan", no_wrap=True)
+    table.add_column("Addr", justify="right")
+    table.add_column("Signal", style="bold")
+    table.add_column(f"A u16 ({label_a})", justify="right")
+    table.add_column(f"B u16 ({label_b})", justify="right")
+    table.add_column("A i16", justify="right", style="yellow")
+    table.add_column("B i16", justify="right", style="yellow")
+    table.add_column("Delta", justify="right", style="green")
+    table.add_column("Decoded A → B", style="magenta")
+
+    for e in entries:
+        delta_txt = f"{e.delta:+d}" if e.delta is not None else "-"
+        dec_txt = (
+            f"{e.decoded_a} → {e.decoded_b}"
+            if e.decoded_a is not None or e.decoded_b is not None
+            else "-"
+        )
+        table.add_row(
+            f"FC{int(e.fc):02d}",
+            str(e.address),
+            e.key or "-",
+            str(e.value_a),
+            str(e.value_b),
+            str(e.signed_a) if e.signed_a is not None else "-",
+            str(e.signed_b) if e.signed_b is not None else "-",
+            delta_txt,
+            dec_txt,
+        )
+    return table
+
+
+@app.command()
+def compare(
+    file_a: Annotated[Path, typer.Argument(help="Baseline / first JSONL dump.")],
+    file_b: Annotated[Path, typer.Argument(help="Comparison / second JSONL dump.")],
+    fc: Annotated[
+        list[int] | None, typer.Option("--fc", help="Filter to specific function code(s) 1-4.")
+    ] = None,
+    cycle: Annotated[
+        str | None,
+        typer.Option("--cycle", help="Select 'first', 'last', or cycle index for both files."),
+    ] = None,
+    cycle_a: Annotated[
+        str | None,
+        typer.Option("--cycle-a", help="Cycle selector for file A ('first', 'last', or int)."),
+    ] = None,
+    cycle_b: Annotated[
+        str | None,
+        typer.Option("--cycle-b", help="Cycle selector for file B ('first', 'last', or int)."),
+    ] = None,
+    show_all: Annotated[
+        bool, typer.Option("--all", help="Include unchanged shared addresses.")
+    ] = False,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    registers: Annotated[Path | None, typer.Option("--registers")] = None,
+) -> None:
+    """Compare two recorded JSONL dumps offline at shared addresses for the same FC."""
+    sel_a_raw = cycle_a if cycle_a is not None else (cycle if cycle is not None else "last")
+    sel_b_raw = cycle_b if cycle_b is not None else (cycle if cycle is not None else "last")
+    try:
+        sel_a = parse_cycle_selector(sel_a_raw)
+        sel_b = parse_cycle_selector(sel_b_raw)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    cfg = _build_config(None, None, None, None, None, None, None, registers)
+    reg_map = load_register_map(cfg.registers_path) if cfg.registers_path.exists() else None
+    fc_filter = {FunctionCode(code) for code in fc} if fc else None
+
+    report = compare_jsonl_files(
+        file_a,
+        file_b,
+        fc_filter=fc_filter,
+        cycle_a=sel_a,
+        cycle_b=sel_b,
+        register_map=reg_map,
+        only_changed=not show_all,
+    )
+
+    if json_out:
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
+        return
+
+    console.print(
+        f"[bold]File A:[/bold] {file_a.name} ({report.cycle_a})"
+        + (f" — {report.note_a}" if report.note_a else "")
+    )
+    console.print(
+        f"[bold]File B:[/bold] {file_b.name} ({report.cycle_b})"
+        + (f" — {report.note_b}" if report.note_b else "")
+    )
+    fcs_txt = ", ".join(f"FC{int(c):02d}" for c in report.fcs_compared) or "none"
+    console.print(
+        f"[bold]Shared:[/bold] {report.shared_count} ({fcs_txt})  "
+        f"[bold]Changed:[/bold] [green]{report.changed_count}[/green]  "
+        f"[dim](only in A: {report.only_in_a_count}, only in B: {report.only_in_b_count})[/dim]"
+    )
+
+    if not report.entries:
+        console.print("[yellow]No changed addresses found across shared slots.[/yellow]")
+        return
+
+    bit_entries = [
+        e for e in report.entries if e.fc in (FunctionCode.COILS, FunctionCode.DISCRETE_INPUTS)
+    ]
+    reg_entries = [
+        e
+        for e in report.entries
+        if e.fc in (FunctionCode.HOLDING_REGISTERS, FunctionCode.INPUT_REGISTERS)
+    ]
+    if bit_entries:
+        console.print(_render_compare_bits_table(bit_entries, file_a.name, file_b.name))
+    if reg_entries:
+        console.print(_render_compare_regs_table(reg_entries, file_a.name, file_b.name))
