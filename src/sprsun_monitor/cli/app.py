@@ -382,9 +382,20 @@ def diff(
 def read(
     group: Annotated[list[str] | None, typer.Option("--group", help="Filter by group.")] = None,
     key: Annotated[list[str] | None, typer.Option("--key", help="Filter by register key.")] = None,
+    tier: Annotated[
+        list[str] | None, typer.Option("--tier", help="Filter by poll_tier (fast|medium|slow).")
+    ] = None,
+    fc: Annotated[
+        list[int] | None, typer.Option("--fc", help="Filter by function code 1-4.")
+    ] = None,
     verified_only: Annotated[
         bool, typer.Option("--verified-only", help="Only verified entries.")
     ] = False,
+    hide_missing: Annotated[
+        bool, typer.Option("--hide-missing", help="Omit registers absent from a partial replay.")
+    ] = False,
+    block_size: Annotated[int, typer.Option("--block-size", help="Max registers per batch.")] = 36,
+    max_gap: Annotated[int, typer.Option("--max-gap", help="Max gap bridged inside a batch.")] = 6,
     json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
     registers: Annotated[Path | None, typer.Option("--registers")] = None,
     host: Annotated[str | None, typer.Option("--host")] = None,
@@ -408,6 +419,13 @@ def read(
         keys=set(key) if key else None,
         verified_only=verified_only,
     )
+    if tier:
+        allowed_tiers = {t.strip().lower() for t in tier}
+        selected = [r for r in selected if r.poll_tier.value in allowed_tiers]
+    if fc:
+        allowed_fcs = {FunctionCode(code) for code in fc}
+        selected = [r for r in selected if r.fc in allowed_fcs]
+
     if not selected:
         console.print("[yellow]No registers matched the requested filters.[/yellow]")
         raise typer.Exit(code=0)
@@ -415,13 +433,35 @@ def read(
     with _open_transport(
         cfg, mock=mock, replay=replay, record_path=record, note=note, panel_items=panel
     ) as tx:
-        report = RegisterReader(tx).read(selected)
+        report = RegisterReader(
+            tx,
+            max_block_size=block_size,
+            max_gap=max_gap,
+            retries=cfg.retries,
+        ).read(selected)
 
     if json_out:
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
         return
 
-    console.print(_render_readings_table(report.readings, report.errors))
+    batch_desc = ", ".join(
+        f"FC{int(b_fc):02d} {b_start}..{b_start + b_count - 1}"
+        if b_count > 1
+        else f"FC{int(b_fc):02d} {b_start}"
+        for b_fc, b_start, b_count in report.batches_planned
+    )
+    console.print(
+        f"[dim]Batches ({len(report.batches_planned)}): {batch_desc}"
+        + (f" | recovered retries: {report.recovered_retries}" if report.recovered_retries else "")
+        + "[/dim]"
+    )
+    displayed_errors = {} if hide_missing else report.errors
+    console.print(_render_readings_table(report.readings, displayed_errors))
+    if hide_missing and report.errors:
+        console.print(
+            f"[dim](Omitted {len(report.errors)} register(s) "
+            "not present in this replay/target.)[/dim]"
+        )
 
 
 @app.command()
