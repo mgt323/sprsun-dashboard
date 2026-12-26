@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sprsun_monitor.config import DatabaseConfig, PollerConfig
+from sprsun_monitor.config import (
+    DEFAULT_FOULING_BANDS_KW,
+    ApiConfig,
+    DatabaseConfig,
+    FoulingBand,
+    PollerConfig,
+    validate_iana_timezone,
+)
 from sprsun_monitor.modbus.types import FunctionCode
 from sprsun_monitor.registers.importer import import_csv_to_register_map
 from sprsun_monitor.registers.loader import load_register_map, save_register_map
@@ -290,3 +297,52 @@ def test_database_and_poller_config(monkeypatch: pytest.MonkeyPatch) -> None:
     assert poller_cfg.require_all_fast_batches is True
     assert poller_cfg.buffer_max_cycles == 120
     assert poller_cfg.heartbeat_path is None
+
+
+def test_api_config_fouling_band_and_timezone_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "SPRSUN_API_HOST",
+        "SPRSUN_API_PORT",
+        "SPRSUN_API_DISPLAY_TIMEZONE",
+        "SPRSUN_API_STATEMENT_TIMEOUT_MS",
+        "SPRSUN_API_REGISTERS_PATH",
+        "SPRSUN_REGISTERS_PATH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    assert validate_iana_timezone(" Europe/Warsaw ") == "Europe/Warsaw"
+    assert validate_iana_timezone("UTC") == "UTC"
+    with pytest.raises(ValueError, match="Invalid IANA timezone"):
+        validate_iana_timezone("Mars/Olympus_Mons")
+    with pytest.raises(ValueError, match="non-empty"):
+        validate_iana_timezone("   ")
+
+    with pytest.raises(ValidationError, match="requires low_kw"):
+        FoulingBand(id="bad", label="bad", low_kw=1.5, high_kw=1.5)
+
+    cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+    assert cfg.host == "0.0.0.0"
+    assert cfg.port == 8080
+    assert cfg.display_timezone == "Europe/Warsaw"
+    assert cfg.statement_timeout_ms == 15000
+    assert cfg.registers_path == Path("config/registers.yaml")
+    assert cfg.pool_min_size == 1
+    assert cfg.pool_max_size == 6
+    assert cfg.pool_timeout_s == 2.5
+    assert cfg.stale_threshold_s == 90.0
+    assert cfg.fouling_min_samples == 10
+    assert cfg.fouling_bands_kw == list(DEFAULT_FOULING_BANDS_KW)
+
+    monkeypatch.setenv("SPRSUN_REGISTERS_PATH", "custom/shared.yaml")
+    cfg_shared = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+    assert cfg_shared.registers_path == Path("custom/shared.yaml")
+
+    monkeypatch.setenv("SPRSUN_API_REGISTERS_PATH", "custom/api.yaml")
+    cfg_override = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+    assert cfg_override.registers_path == Path("custom/api.yaml")
+
+    cfg_kwarg = ApiConfig(_env_file=None, registers_path=Path("direct/kw.yaml"))  # type: ignore[call-arg]
+    assert cfg_kwarg.registers_path == Path("direct/kw.yaml")
+
+    with pytest.raises(ValidationError, match="Invalid IANA timezone"):
+        ApiConfig(_env_file=None, display_timezone="Invalid/Zone")  # type: ignore[call-arg]
