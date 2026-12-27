@@ -16,7 +16,7 @@
 <body>
   <header class="topbar">
     <div class="topbar-row">
-      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
         <path d="M4 15h18a5 5 0 1 0-5-5M8 21h23a5 5 0 1 0-4.8-6.5M4 27h16a4.5 4.5 0 1 1-4.5 4.5"/>
       </svg>
       <div class="brand">
@@ -219,10 +219,6 @@
         <div class="widget-stack">
           <article class="panel-card widget" aria-labelledby="efficiency-title">
             <header>
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 18a10 10 0 1 1 16 0ZM6 12H4m16 0h-2M12 4v2M6 6l1.5 1.5M12 14l5-7"/>
-                <circle cx="12" cy="14" r="1.5"/>
-              </svg>
               <h2 id="efficiency-title" data-i18n="cop.title">Sprawność</h2>
               <span class="badge estimate" data-i18n="cop.estimate">szac.</span>
             </header>
@@ -245,9 +241,6 @@
           </article>
           <article class="panel-card widget" aria-labelledby="weather-title">
             <header>
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M6 20a4 4 0 1 1 .6-8A6 6 0 0 1 18 12a4 4 0 0 1 0 8ZM4 8a4 4 0 0 1 7-3M7 1v1M1 7h1M2 2l1 1"/>
-              </svg>
               <h2 id="weather-title" data-i18n="wx.title">Pogoda</h2>
               <span class="weather-source" id="weather-source">Open-Meteo</span>
             </header>
@@ -292,7 +285,10 @@
       </div>
 
       <details class="tech-drawer" id="tech-drawer">
-        <summary data-i18n="drawer.summary">Parametry chłodnicze i sterownika</summary>
+        <summary>
+          <svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          <span data-i18n="drawer.summary">Parametry chłodnicze i sterownika</span>
+        </summary>
         <dl class="tech-grid">
           <div class="tech-item"><dt data-i18n="drawer.b4">Gaz tłoczny (B4)</dt><dd id="tech-b4">—</dd></div>
           <div class="tech-item"><dt data-i18n="drawer.b5">Gaz ssawny (B5)</dt><dd id="tech-b5">—</dd></div>
@@ -313,7 +309,7 @@
         <div class="panel-header">
           <div>
             <h2 data-i18n="overview.tempsTitle">Temperatury (°C)</h2>
-            <p class="panel-note" data-i18n="overview.tempsNote">B2, B1, B8 i B3 na wspólnej osi °C • Pasma: Grzanie (pomarańczowy), Defrost (niebieski), Wyłączona (szary), Czuwanie (brak)</p>
+            <p class="panel-note" data-i18n="overview.tempsNote">B2, B1, B8 i B3 na wspólnej osi °C · Pasma: Grzanie, Defrost, Wyłączona</p>
           </div>
           <div class="panel-tools">
             <span class="badge" id="telemetry-res-badge">raw</span>
@@ -402,7 +398,7 @@
           <div class="panel-header">
             <div>
               <h2 data-i18n="energy.activePowerTitle">Moc grzania a temp. zewnętrzna</h2>
-              <p class="panel-note" id="active-power-note">Aktywne grzanie (okna 15m, bez defrostu + 3 min) • Kolor = Powrót B1 (°C)</p>
+              <p class="panel-note" id="active-power-note">Aktywne grzanie (okna 15m, bez defrostu + 3 min) · Kolor: Powrót B1 (°C)</p>
             </div>
             <div class="panel-tools">
               <span class="badge" id="active-power-bucket-badge">15m</span>
