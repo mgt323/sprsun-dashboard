@@ -5,7 +5,7 @@ import { formatNumber, formatUnit, t } from "/static/i18n.js";
 const wide = {
   viewBox: "0 0 820 334",
   unit: "32 100", circulator: "292 124", tank: "410 60", home: "630 100",
-  supply: "275 88", inlet: "176 290",
+  supply: "300 88", inlet: "152 290",
   feed: "M212 124H410",
   distribution: "M538 164H630",
   return: "M630 218H596Q582 218 582 232V298Q582 312 568 312H259Q245 312 245 298V230Q245 216 231 216H212",
@@ -25,6 +25,16 @@ export function createSchematic(root) {
   const byId = id => root.querySelector(`#${id}`);
   const svg = byId("plant");
   let layout;
+  let arrowsReversed = false;
+
+  function applyArrows() {
+    if (!layout) return;
+    const flip = arrowsReversed ? " rotate(180)" : "";
+    [...byId("glycol-arrows").children].forEach((arrow, i) => {
+      arrow.setAttribute("transform", `${layout.arrows[i]}${flip}`);
+    });
+  }
+
   function resize(width) {
     const next = width < 660 ? narrow : wide;
     if (layout === next) return;
@@ -38,9 +48,7 @@ export function createSchematic(root) {
     for (const id of ["feed", "distribution", "return"]) {
       byId(id).setAttribute("d", layout[id]);
     }
-    [...byId("glycol-arrows").children].forEach((arrow, i) => {
-      arrow.setAttribute("transform", layout.arrows[i]);
-    });
+    applyArrows();
   }
   let rafId = 0;
   new ResizeObserver(([entry]) => {
@@ -71,7 +79,10 @@ export function createSchematic(root) {
     root.classList.toggle("bleeding", bleed);
     root.classList.toggle("spinning", spin);
     if (spin) root.style.setProperty("--period", `${600 / fan}s`);
-    byId("valve").classList.toggle("active", mode === "defrost" || sample?.fc02?.do3_four_way_valve_candidate === true);
+    const defrost = mode === "defrost";
+    arrowsReversed = defrost;
+    applyArrows();
+    byId("valve").classList.toggle("active", defrost || sample?.fc02?.do3_four_way_valve_candidate === true);
     const heater = sample?.fc02?.do6_crank_heater === true;
     byId("crank").classList.toggle("active", heater);
     set("crank-load", heater ? "40 W" : "");
@@ -79,11 +90,14 @@ export function createSchematic(root) {
     const direction = hold ?? (pump == null ? "noData" : !running ? "stopped" : bleed ? "bleed" : mode);
     set("heat-direction", t(`loop.${direction}`));
     const celsius = value => formatUnit(value, 1, "°C");
-    set("unit-air", `B3 ${celsius(temps?.outdoor_temp_c)} · B9 ${celsius(temps?.coil_temp_c)}`);
-    set("supply", `B2  ${celsius(temps?.outlet_temp_c)}`);
-    set("inlet", `B1  ${celsius(temps?.inlet_temp_c)}`);
-    set("tank-temp", `B8  ${celsius(temps?.hot_water_temp_c)}`);
-    set("fan-speed", `DC 2 · ${formatUnit(fan, 0, "rpm")}`);
+    set("unit-air", t("loop.unitAir", {
+      outdoor: celsius(temps?.outdoor_temp_c),
+      coil: celsius(temps?.coil_temp_c),
+    }));
+    set("supply", t("loop.supply", { value: celsius(temps?.outlet_temp_c) }));
+    set("inlet", t("loop.inlet", { value: celsius(temps?.inlet_temp_c) }));
+    set("tank-temp", celsius(temps?.hot_water_temp_c));
+    set("fan-speed", t("loop.fan", { value: formatUnit(fan, 0, "rpm") }));
     set("pump-load", pump == null ? "—" : running ? "93 W" : "0 W");
     set("irradiance", formatUnit(live?.weather?.shortwave_radiation, 0, "W/m²"));
     set("rpm-comp", formatUnit(actuators?.comp_act_speed_rps, 1, "rps"));

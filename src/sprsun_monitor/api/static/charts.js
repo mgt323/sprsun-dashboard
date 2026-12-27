@@ -629,7 +629,7 @@ export class DashboardCharts {
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
     const firstSeries = {
-      name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Outlet (B2)"),
+      name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Supply"),
       type: "line",
       showSymbol: false,
       lineStyle: { width: 2 },
@@ -647,7 +647,7 @@ export class DashboardCharts {
     const series = [
       firstSeries,
       {
-        name: labelForSeries(metaBySeriesKey, "inlet_temp_c", "Inlet (B1)"),
+        name: labelForSeries(metaBySeriesKey, "inlet_temp_c", "Return"),
         type: "line",
         showSymbol: false,
         lineStyle: { width: 2 },
@@ -655,7 +655,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.inlet_temp_c, gc),
       },
       {
-        name: labelForSeries(metaBySeriesKey, "hot_water_temp_c", "DHW Tank (B8)"),
+        name: labelForSeries(metaBySeriesKey, "hot_water_temp_c", "DHW Tank"),
         type: "line",
         showSymbol: false,
         lineStyle: { width: 1.8 },
@@ -663,7 +663,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.hot_water_temp_c, gc),
       },
       {
-        name: labelForSeries(metaBySeriesKey, "outdoor_temp_c", "Outdoor (B3)"),
+        name: labelForSeries(metaBySeriesKey, "outdoor_temp_c", "Outdoor"),
         type: "line",
         showSymbol: false,
         lineStyle: { width: 1.5 },
@@ -675,7 +675,7 @@ export class DashboardCharts {
     if (showRefrigerant) {
       series.push(
         {
-          name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Coil (B9)"),
+          name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Outdoor Coil"),
           type: "line",
           showSymbol: false,
           lineStyle: { width: 1.3, type: "dashed" },
@@ -683,7 +683,7 @@ export class DashboardCharts {
           data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
         },
         {
-          name: labelForSeries(metaBySeriesKey, "discharge_gas_temp_c", "Discharge Gas (B4)"),
+          name: labelForSeries(metaBySeriesKey, "discharge_gas_temp_c", "Discharge Gas"),
           type: "line",
           showSymbol: false,
           lineStyle: { width: 1.3 },
@@ -691,7 +691,7 @@ export class DashboardCharts {
           data: buildTimeSeriesData(tsMs, s.discharge_gas_temp_c, gc),
         },
         {
-          name: labelForSeries(metaBySeriesKey, "suction_gas_temp_c", "Suction Gas (B5)"),
+          name: labelForSeries(metaBySeriesKey, "suction_gas_temp_c", "Suction Gas"),
           type: "line",
           showSymbol: false,
           lineStyle: { width: 1.3 },
@@ -911,7 +911,7 @@ export class DashboardCharts {
       const unitStatusName = labelForSeries(
         metaBySeriesKey,
         "unit_status_candidate",
-        "Unit Status (217)"
+        "Unit Status"
       );
       legendSelected[unitStatusName] = false;
       series.push({

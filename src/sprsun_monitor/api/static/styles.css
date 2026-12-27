@@ -844,12 +844,31 @@ summary:focus-visible {
   fill: var(--back);
 }
 
-#plant #crank.active {
-  fill: var(--warn);
-  font-weight: 500;
+#plant .unit-indicator {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.45;
 }
 
-#plant #valve.active,
+#plant #valve.active {
+  stroke: var(--cold);
+  opacity: 1;
+}
+
+#plant #crank.active {
+  stroke: var(--warn);
+  opacity: 1;
+}
+
+#plant #crank-load {
+  fill: var(--warn);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 [data-mode="defrost"] #unit-air {
   fill: var(--cold);
   font-weight: 500;
@@ -917,6 +936,9 @@ summary:focus-visible {
   .circulating[data-mode="standby"] #plant .pulse {
     animation-duration: 3.6s;
   }
+  .circulating #pump-rotor {
+    animation: fan-spin 1.1s linear infinite;
+  }
   .spinning #fan {
     animation: fan-spin var(--period) linear infinite;
   }
@@ -932,13 +954,6 @@ summary:focus-visible {
   to {
     transform: rotate(360deg);
   }
-}
-
-.loop-key {
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 16px;
-  text-align: center;
 }
 
 .unit-readings {

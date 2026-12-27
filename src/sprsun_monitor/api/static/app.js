@@ -272,7 +272,7 @@ function renderLiveKpis(live) {
       dhwTrend.textContent = "";
       dhwTrend.className = "kpi-trend";
     }
-    $("kpi-b8-minus-b2").textContent = "B8 − B2: —";
+    $("kpi-b8-minus-b2").textContent = t("kpi.dhwDiff", { value: "—" });
     $("kpi-b3").textContent = "—";
     if (b3Sub) b3Sub.textContent = t("kpi.coilSub", { value: "—" });
     $("kpi-total-w").textContent = "—";
@@ -365,7 +365,7 @@ function renderLiveKpis(live) {
         temps.dhw_minus_outlet_c > 0.5
       ? t("kpi.pumpOffNote")
       : "";
-  $("kpi-b8-minus-b2").textContent = `B8 − B2: ${formatUnit(temps.dhw_minus_outlet_c, 1, "K")}${bleedNote}`;
+  $("kpi-b8-minus-b2").textContent = `${t("kpi.dhwDiff", { value: formatUnit(temps.dhw_minus_outlet_c, 1, "K") })}${bleedNote}`;
   if (dhwCard) {
     dhwCard.classList.toggle("kpi-warn", isTankBleed);
   }
@@ -991,7 +991,7 @@ function renderSnapshotsTable(items, fmtTime) {
         const localized = d.key
           ? translateRegisterLabel(d.key, { name: d.name, verified: d.verified }, d.name)
           : d.name;
-        const label = d.key ? `${localized} (${d.address_key})` : localized;
+        const label = localized;
         const oldTxt = formatDecodedValue(d.old_decoded, d.unit);
         const newTxt = formatDecodedValue(d.new_decoded, d.unit);
         chip.textContent = `${label}: ${oldTxt} → ${newTxt}`;
