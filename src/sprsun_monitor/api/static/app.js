@@ -89,11 +89,15 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const renderSchematic = createSchematic($("circuit"));
 
+// Kept as a builder so a visible banner follows a later language switch.
+let bannerMessage = null;
+
 function showBanner(message, { isError = false } = {}) {
   const el = $("error-banner");
   const txt = $("error-banner-text");
   if (!el || !txt) return;
-  txt.textContent = message;
+  bannerMessage = message;
+  txt.textContent = message();
   el.classList.remove("is-hidden");
   el.classList.toggle("is-error", isError);
 }
@@ -101,6 +105,14 @@ function showBanner(message, { isError = false } = {}) {
 function hideBanner() {
   const el = $("error-banner");
   if (el) el.classList.add("is-hidden");
+}
+
+// A successful history request must not hide an ongoing live telemetry failure.
+let liveError = null;
+
+function clearRequestBanner() {
+  if (liveError) showBanner(liveError, { isError: true });
+  else hideBanner();
 }
 
 function statusLabel(err) {
@@ -637,14 +649,15 @@ async function refreshLive() {
   // Always pass selected model on /api/v1/live
   try {
     const live = await api.getLive({ model: state.model });
-    if (live) renderLiveKpis(live);
+    if (!live) return; // Aborted
+    renderLiveKpis(live);
+    if (liveError && bannerMessage === liveError) hideBanner();
+    liveError = null;
   } catch (err) {
     if (!(err instanceof ApiError)) throw err;
     renderLiveKpis(state.liveCache ? { ...state.liveCache, is_stale: true } : { has_data: false });
-    showBanner(
-      t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
-      { isError: true }
-    );
+    liveError = () => t("banner.liveFailed", { status: statusLabel(err), detail: err.detail });
+    showBanner(liveError, { isError: true });
   }
 }
 
@@ -682,15 +695,17 @@ async function pollLiveAndTail() {
     state.lastTelemetryTsMs === null ||
     !state.telemetryCache ||
     state.telemetryCache.resolution !== "raw" ||
+    state.telemetryCache.model !== state.model ||
+    state.telemetryCacheKey !== buildTelemetryCacheKey(state.telemetryRes) ||
     elapsedSinceSync > TAIL_RESYNC_GAP_MS
   ) {
     try {
       await fetchFullOverview({ resetZoom: false });
-      hideBanner();
+      clearRequestBanner();
     } catch (err) {
       if (err instanceof ApiError) {
         showBanner(
-          t("banner.resyncFailed", { status: statusLabel(err), detail: err.detail }),
+          () => t("banner.resyncFailed", { status: statusLabel(err), detail: err.detail }),
           { isError: true }
         );
       }
@@ -726,24 +741,24 @@ async function pollLiveAndTail() {
       preserveZoom: true,
       tz: state.tz,
     });
-    hideBanner();
+    clearRequestBanner();
   } catch (err) {
     if (err instanceof ApiError && err.status === 422) {
       // Fallback to full preset fetch on 422
       try {
         await fetchFullOverview({ resetZoom: false });
-        hideBanner();
+        clearRequestBanner();
       } catch (fallbackErr) {
         if (fallbackErr instanceof ApiError) {
           showBanner(
-            t("banner.refreshFailed", { detail: fallbackErr.detail }),
+            () => t("banner.refreshFailed", { detail: fallbackErr.detail }),
             { isError: true }
           );
         }
       }
     } else if (err instanceof ApiError) {
       showBanner(
-        t("banner.tailFailed", { status: statusLabel(err), detail: err.detail }),
+        () => t("banner.tailFailed", { status: statusLabel(err), detail: err.detail }),
         { isError: true }
       );
     }
@@ -1125,6 +1140,7 @@ function setLanguage(lang, { rerender = true } = {}) {
   renderDeviceSubtitle();
   renderTodayEnergy();
   renderLiveKpis(state.liveCache);
+  if (bannerMessage) $("error-banner-text").textContent = bannerMessage();
   if (rerender) {
     rerenderActiveTabFromCache();
     requestAnimationFrame(() => charts.resizeAll());
@@ -1153,11 +1169,11 @@ async function loadActiveTab({ resetZoom = false } = {}) {
     } else if (state.activeTab === "diagnostics") {
       await fetchDiagnosticsTab();
     }
-    hideBanner();
+    clearRequestBanner();
   } catch (err) {
     if (err instanceof ApiError) {
       showBanner(
-        t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
+        () => t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
         { isError: true }
       );
     }
@@ -1260,7 +1276,7 @@ function bindEvents() {
     const startVal = $("custom-start").value;
     const endVal = $("custom-end").value;
     if (!startVal) {
-      showBanner(t("banner.customStartRequired"));
+      showBanner(() => t("banner.customStartRequired"));
       return;
     }
     state.customStart = startVal;
@@ -1404,7 +1420,7 @@ async function bootstrap() {
   setLanguage(getLang(), { rerender: false });
   bindEvents();
 
-  let calWarning = null;
+  let calWarning = false;
   const [metaResult, calResult] = await Promise.allSettled([
     api.getMetadata(),
     api.getCalibration(),
@@ -1418,7 +1434,7 @@ async function bootstrap() {
     renderDeviceSubtitle();
     $("tz-pill").textContent = state.tz;
   } else {
-    showBanner(t("banner.metaFailed"), { isError: true });
+    showBanner(() => t("banner.metaFailed"), { isError: true });
   }
 
   if (calResult.status === "fulfilled" && calResult.value) {
@@ -1426,7 +1442,7 @@ async function bootstrap() {
     state.model = calResult.value.default_comp_model || "vi";
   } else {
     state.model = "vi";
-    calWarning = t("banner.calFallback");
+    calWarning = true;
   }
 
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
@@ -1434,7 +1450,7 @@ async function bootstrap() {
   });
 
   if (calWarning) {
-    showBanner(calWarning);
+    showBanner(() => t("banner.calFallback"));
   }
 
   renderCopWidget();
