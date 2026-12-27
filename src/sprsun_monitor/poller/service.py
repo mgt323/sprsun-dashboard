@@ -28,6 +28,9 @@ from sprsun_monitor.poller.snapshot import SlowSnapshotTracker
 from sprsun_monitor.registers.codec import decode_register
 from sprsun_monitor.registers.schema import DataType, PollTier, RegisterMap
 from sprsun_monitor.storage.models import (
+    VERIFIED_BOOL_FIELDS,
+    VERIFIED_FLOAT_FIELDS,
+    VERIFIED_INT_FIELDS,
     ConfigSnapshotRow,
     PollDiagnosticRow,
     StorageUnavailableError,
@@ -35,41 +38,6 @@ from sprsun_monitor.storage.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Mapping from RegisterDef.key (config/registers.yaml) to TelemetryFastRow field names.
-_VERIFIED_FLOAT_FIELDS: dict[str, str] = {
-    "inlet_temp": "inlet_temp_c",
-    "outlet_temp": "outlet_temp_c",
-    "outdoor_temp": "outdoor_temp_c",
-    "discharge_gas_temp": "discharge_gas_temp_c",
-    "suction_gas_temp": "suction_gas_temp_c",
-    "hot_water_temp": "hot_water_temp_c",
-    "coil_temp": "coil_temp_c",
-    "evaporation_temp": "evaporation_temp_c",
-    "suction_superheat": "suction_superheat_k",
-    "discharge_pressure": "discharge_pressure_bar",
-    "suction_pressure": "suction_pressure_bar",
-    "fan_output_pct": "fan_output_pct",
-    "pump_output_pct": "pump_output_pct",
-    "compressor_required_capacity_pct": "comp_req_capacity_pct",
-    "compressor_actual_capacity_pct": "comp_act_capacity_pct",
-    "compressor_actual_speed_rps": "comp_act_speed_rps",
-    "motor_power_kw": "motor_power_kw",
-    "motor_current_a": "motor_current_a",
-}
-
-_VERIFIED_INT_FIELDS: dict[str, str] = {
-    "dc_fan1_output_rpm": "dc_fan1_output_rpm",
-    "dc_fan1_feedback_rpm": "dc_fan1_feedback_rpm",
-    "dc_fan2_output_rpm": "dc_fan2_output_rpm",
-    "dc_fan2_feedback_rpm": "dc_fan2_feedback_rpm",
-    "motor_voltage_v": "motor_voltage_v",
-}
-
-_VERIFIED_BOOL_FIELDS: dict[str, str] = {
-    "do2_fan_low_speed": "do2_fan_low_speed",
-    "do6_crank_heater": "do6_crank_heater",
-}
 
 
 class StorageSink(Protocol):
@@ -400,11 +368,11 @@ class TwoTierPoller:
             "error_count": error_count,
             **basis.model_dump(),
         }
-        for reg_key, field_name in _VERIFIED_FLOAT_FIELDS.items():
+        for reg_key, field_name in VERIFIED_FLOAT_FIELDS.items():
             row_kwargs[field_name] = _float(reg_key)
-        for reg_key, field_name in _VERIFIED_INT_FIELDS.items():
+        for reg_key, field_name in VERIFIED_INT_FIELDS.items():
             row_kwargs[field_name] = _int(reg_key)
-        for reg_key, field_name in _VERIFIED_BOOL_FIELDS.items():
+        for reg_key, field_name in VERIFIED_BOOL_FIELDS.items():
             v = decoded.get(reg_key)
             row_kwargs[field_name] = v if isinstance(v, bool) else None
 

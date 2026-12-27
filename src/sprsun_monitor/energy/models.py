@@ -61,6 +61,23 @@ class PowerCalibration(BaseModel):
     backup_heater_w: float = Field(default=3000.0, ge=0.0)
     standby_w: float = Field(default=18.0, ge=0.0)
     default_comp_model: Literal["vi", "direct"] = "vi"
+    updated_at: datetime | None = None
+    notes: str | None = None
+
+
+class ComponentPower(BaseModel):
+    """Evaluated instantaneous electrical power breakdown (Watts)."""
+
+    comp_w_vi: float
+    comp_w_direct: float
+    fan_w: float
+    pump_w: float
+    chassis_heater_w: float
+    crank_heater_w: float
+    backup_heater_w: float
+    standby_w: float
+    total_w_vi: float
+    total_w_direct: float
 
 
 class ComponentEnergy(BaseModel):

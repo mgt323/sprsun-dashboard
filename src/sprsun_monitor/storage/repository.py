@@ -6,10 +6,12 @@ import contextlib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Self
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.types.json import Jsonb
 
+from sprsun_monitor.config import validate_iana_timezone
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import (
     BasisIntegrals,
@@ -23,6 +25,7 @@ from sprsun_monitor.storage.models import (
     ConfigSnapshotRow,
     MigrationRecord,
     PollDiagnosticRow,
+    StorageTimeoutError,
     StorageUnavailableError,
     TelemetryFastRow,
 )
@@ -31,6 +34,13 @@ _BUCKET_INTERVALS: dict[str, tuple[str, timedelta]] = {
     "15m": ("15 minutes", timedelta(minutes=15)),
     "1h": ("1 hour", timedelta(hours=1)),
     "1d": ("1 day", timedelta(days=1)),
+}
+
+_ALL_BUCKET_DELTAS: dict[str, timedelta] = {
+    "5m": timedelta(minutes=5),
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "1d": timedelta(days=1),
 }
 
 _INSERT_TELEMETRY_SQL = """
@@ -97,7 +107,7 @@ INSERT INTO config_snapshots (
 ON CONFLICT (ts, reason) DO NOTHING
 """
 
-_BASIS_AGG_COLUMNS = """
+_BASIS_AND_COUNT_COLUMNS = """
     COALESCE(SUM(valid_hours), 0.0),
     COALESCE(SUM(compressor_run_hours), 0.0),
     COALESCE(SUM(motor_kwh_raw), 0.0),
@@ -110,7 +120,11 @@ _BASIS_AGG_COLUMNS = """
     COALESCE(SUM(crank_heater_hours), 0.0),
     COALESCE(SUM(backup_heater_hours), 0.0),
     COUNT(*),
-    COUNT(*) FILTER (WHERE gap_capped),
+    COUNT(*) FILTER (WHERE gap_capped)
+"""
+
+_BASIS_AGG_COLUMNS = f"""
+    {_BASIS_AND_COUNT_COLUMNS},
     AVG(inlet_temp_c),
     AVG(outlet_temp_c),
     AVG(outdoor_temp_c),
@@ -122,6 +136,266 @@ _BASIS_AGG_COLUMNS = """
 
 def _ensure_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def extract_do4_do5(mask_0_14: int | None) -> tuple[bool | None, bool | None]:
+    """Extract candidate D04 (bit 8) and D05 (bit 9) booleans from `raw_fc02_0_14_mask`."""
+    if mask_0_14 is None:
+        return (None, None)
+    return (bool((mask_0_14 >> 8) & 1), bool((mask_0_14 >> 9) & 1))
+
+
+def telemetry_row_to_power_sample(row: TelemetryFastRow) -> PowerSample:
+    """Convert a persisted `TelemetryFastRow` into a `PowerSample` for instantaneous power."""
+    do4, do5 = extract_do4_do5(row.raw_fc02_0_14_mask)
+    return PowerSample(
+        ts=_ensure_utc(row.ts),
+        compressor_actual_speed_rps=row.comp_act_speed_rps,
+        motor_power_kw=row.motor_power_kw,
+        motor_voltage_v=float(row.motor_voltage_v) if row.motor_voltage_v is not None else None,
+        motor_current_a=row.motor_current_a,
+        dc_fan1_feedback_rpm=(
+            float(row.dc_fan1_feedback_rpm) if row.dc_fan1_feedback_rpm is not None else None
+        ),
+        dc_fan2_feedback_rpm=(
+            float(row.dc_fan2_feedback_rpm) if row.dc_fan2_feedback_rpm is not None else None
+        ),
+        fan_output_pct=row.fan_output_pct,
+        pump_output_pct=row.pump_output_pct,
+        do4_pump_candidate=do4,
+        do5_chassis_heater_candidate=do5,
+        do6_crank_heater=row.do6_crank_heater,
+    )
+
+
+def _bucket_end_utc(bucket_start: datetime, bucket: str, tz: str | None) -> datetime:
+    """Compute UTC bucket end, preserving 23 h / 25 h DST days for local `1d` buckets."""
+    b_start = _ensure_utc(bucket_start)
+    if bucket == "1d" and tz is not None:
+        zone = ZoneInfo(validate_iana_timezone(tz))
+        local_start = b_start.astimezone(zone)
+        local_end = datetime(
+            local_start.year,
+            local_start.month,
+            local_start.day,
+            tzinfo=zone,
+        ) + timedelta(days=1)
+        return local_end.astimezone(UTC)
+    if bucket not in _ALL_BUCKET_DELTAS:
+        raise ValueError(f"Unsupported bucket {bucket!r}")
+    return b_start + _ALL_BUCKET_DELTAS[bucket]
+
+
+def _fetch_active_calibration(conn: Any) -> PowerCalibration:
+    """Fetch the active `power_calibration` row with deterministic fallback."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                name,
+                inverter_efficiency,
+                motor_pf,
+                inverter_active_overhead_w,
+                fan_idle_w,
+                fan_max_w,
+                fan_ref_rpm,
+                pump_min_w,
+                pump_var_w,
+                chassis_heater_w,
+                crank_heater_w,
+                backup_heater_w,
+                standby_w,
+                default_comp_model,
+                updated_at,
+                notes
+            FROM power_calibration
+            ORDER BY is_active DESC, id DESC
+            LIMIT 1
+            """
+        )
+        row = cur.fetchone()
+    if row is None:
+        return PowerCalibration()
+    return PowerCalibration(
+        name=str(row[0]),
+        inverter_efficiency=float(row[1]),
+        motor_pf=float(row[2]),
+        inverter_active_overhead_w=float(row[3]),
+        fan_idle_w=float(row[4]),
+        fan_max_w=float(row[5]),
+        fan_ref_rpm=float(row[6]),
+        pump_min_w=float(row[7]),
+        pump_var_w=float(row[8]),
+        chassis_heater_w=float(row[9]),
+        crank_heater_w=float(row[10]),
+        backup_heater_w=float(row[11]),
+        standby_w=float(row[12]),
+        default_comp_model=row[13],
+        updated_at=_ensure_utc(row[14]) if row[14] is not None else None,
+        notes=str(row[15]) if row[15] is not None else None,
+    )
+
+
+def _query_energy_on_conn(
+    conn: Any,
+    start: datetime,
+    end: datetime,
+    *,
+    bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
+    model: Literal["vi", "direct"] | None = None,
+    tz: str | None = None,
+) -> EnergySummary:
+    """Run calibration lookup and energy aggregation on one checked-out connection."""
+    validated_tz = validate_iana_timezone(tz) if tz is not None else None
+    if bucket != "raw" and bucket not in _BUCKET_INTERVALS:
+        raise ValueError(f"Unsupported bucket {bucket!r}; expected raw|15m|1h|1d")
+
+    start_utc = _ensure_utc(start)
+    end_utc = _ensure_utc(end)
+    cal = _fetch_active_calibration(conn)
+    selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
+
+    if bucket == "raw":
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_BASIS_AGG_COLUMNS}
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+                """,
+                (start_utc, end_utc),
+            )
+            row = cur.fetchone()
+        basis = _basis_from_row(row, offset=0)
+        window_hours = (end_utc - start_utc).total_seconds() / 3600.0
+        coverage_pct = (
+            0.0 if window_hours <= 0.0 else min(100.0, (basis.valid_hours / window_hours) * 100.0)
+        )
+        return EnergySummary(
+            start=start_utc,
+            end=end_utc,
+            model=selected_model,
+            bucket="raw",
+            totals=evaluate_basis_energy(basis, cal),
+            valid_hours=basis.valid_hours,
+            coverage_pct=coverage_pct,
+            sample_count=int(row[11] or 0),
+            gap_capped_count=int(row[12] or 0),
+            compressor_run_hours=basis.compressor_run_hours,
+            avg_inlet_temp_c=_opt_float(row[13]),
+            avg_outlet_temp_c=_opt_float(row[14]),
+            avg_outdoor_temp_c=_opt_float(row[15]),
+            avg_hot_water_temp_c=_opt_float(row[16]),
+            avg_comp_speed_rps=_opt_float(row[17]),
+            avg_poll_latency_ms=_opt_float(row[18]),
+            buckets=[],
+        )
+
+    pg_interval, _delta = _BUCKET_INTERVALS[bucket]
+    with conn.cursor() as cur:
+        if bucket == "1d" and validated_tz is not None:
+            cur.execute(
+                f"""
+                SELECT
+                    time_bucket(%s::interval, ts, %s) AS bucket_start,
+                    {_BASIS_AGG_COLUMNS}
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                (pg_interval, validated_tz, start_utc, end_utc),
+            )
+        else:
+            cur.execute(
+                f"""
+                SELECT
+                    time_bucket(%s::interval, ts) AS bucket_start,
+                    {_BASIS_AGG_COLUMNS}
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+                GROUP BY 1
+                ORDER BY 1
+                """,
+                (pg_interval, start_utc, end_utc),
+            )
+        rows = list(cur.fetchall())
+
+    buckets: list[EnergyBucket] = []
+    basis_list: list[BasisIntegrals] = []
+    total_samples = 0
+    total_gap_capped = 0
+
+    for row in rows:
+        b_start = _ensure_utc(row[0])
+        b_end = _bucket_end_utc(b_start, bucket, validated_tz)
+        basis = _basis_from_row(row, offset=1)
+        basis_list.append(basis)
+        sample_count = int(row[12] or 0)
+        gap_capped_count = int(row[13] or 0)
+        total_samples += sample_count
+        total_gap_capped += gap_capped_count
+
+        clipped_start = max(start_utc, b_start)
+        clipped_end = min(end_utc, b_end)
+        b_window_h = (clipped_end - clipped_start).total_seconds() / 3600.0
+        b_cov = (
+            0.0 if b_window_h <= 0.0 else min(100.0, (basis.valid_hours / b_window_h) * 100.0)
+        )
+        buckets.append(
+            EnergyBucket(
+                bucket_start=b_start,
+                bucket_end=b_end,
+                energy=evaluate_basis_energy(basis, cal),
+                valid_hours=basis.valid_hours,
+                coverage_pct=b_cov,
+                sample_count=sample_count,
+                gap_capped_count=gap_capped_count,
+                compressor_run_hours=basis.compressor_run_hours,
+                avg_inlet_temp_c=_opt_float(row[14]),
+                avg_outlet_temp_c=_opt_float(row[15]),
+                avg_outdoor_temp_c=_opt_float(row[16]),
+                avg_hot_water_temp_c=_opt_float(row[17]),
+                avg_comp_speed_rps=_opt_float(row[18]),
+                avg_poll_latency_ms=_opt_float(row[19]),
+            )
+        )
+
+    total_basis = _sum_basis(basis_list)
+    window_hours = (end_utc - start_utc).total_seconds() / 3600.0
+    coverage_pct = (
+        0.0
+        if window_hours <= 0.0
+        else min(100.0, (total_basis.valid_hours / window_hours) * 100.0)
+    )
+
+    return EnergySummary(
+        start=start_utc,
+        end=end_utc,
+        model=selected_model,
+        bucket=bucket,
+        totals=evaluate_basis_energy(total_basis, cal),
+        valid_hours=total_basis.valid_hours,
+        coverage_pct=coverage_pct,
+        sample_count=total_samples,
+        gap_capped_count=total_gap_capped,
+        compressor_run_hours=total_basis.compressor_run_hours,
+        avg_inlet_temp_c=_weighted_avg([(b.avg_inlet_temp_c, b.sample_count) for b in buckets]),
+        avg_outlet_temp_c=_weighted_avg([(b.avg_outlet_temp_c, b.sample_count) for b in buckets]),
+        avg_outdoor_temp_c=_weighted_avg(
+            [(b.avg_outdoor_temp_c, b.sample_count) for b in buckets]
+        ),
+        avg_hot_water_temp_c=_weighted_avg(
+            [(b.avg_hot_water_temp_c, b.sample_count) for b in buckets]
+        ),
+        avg_comp_speed_rps=_weighted_avg(
+            [(b.avg_comp_speed_rps, b.sample_count) for b in buckets]
+        ),
+        avg_poll_latency_ms=_weighted_avg(
+            [(b.avg_poll_latency_ms, b.sample_count) for b in buckets]
+        ),
+        buckets=buckets,
+    )
 
 
 def _basis_from_row(row: Sequence[Any], offset: int = 0) -> BasisIntegrals:
@@ -224,6 +498,10 @@ class StorageRepository:
         conn = self._get_conn()
         try:
             return fn(conn)
+        except psycopg.errors.QueryCanceled as exc:
+            raise StorageTimeoutError(f"Database query timed out: {exc}") from exc
+        except psycopg.errors.UndefinedTable as exc:
+            raise StorageUnavailableError("Database schema not initialized") from exc
         except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
             self._reset_conn()
             raise StorageUnavailableError(f"Database operation failed: {exc}") from exc
@@ -260,8 +538,7 @@ class StorageRepository:
             if row is None:
                 return None
             mask_0_14 = int(row[9]) if row[9] is not None else None
-            do4 = bool((mask_0_14 >> 8) & 1) if mask_0_14 is not None else None
-            do5 = bool((mask_0_14 >> 9) & 1) if mask_0_14 is not None else None
+            do4, do5 = extract_do4_do5(mask_0_14)
             return PowerSample(
                 ts=_ensure_utc(row[0]),
                 compressor_actual_speed_rps=_opt_float(row[1]),
@@ -420,51 +697,7 @@ class StorageRepository:
         self._run_db(_op)
 
     def get_active_calibration(self) -> PowerCalibration:
-        def _op(conn: Any) -> PowerCalibration:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT
-                        name,
-                        inverter_efficiency,
-                        motor_pf,
-                        inverter_active_overhead_w,
-                        fan_idle_w,
-                        fan_max_w,
-                        fan_ref_rpm,
-                        pump_min_w,
-                        pump_var_w,
-                        chassis_heater_w,
-                        crank_heater_w,
-                        backup_heater_w,
-                        standby_w,
-                        default_comp_model
-                    FROM power_calibration
-                    ORDER BY is_active DESC, id DESC
-                    LIMIT 1
-                    """
-                )
-                row = cur.fetchone()
-            if row is None:
-                return PowerCalibration()
-            return PowerCalibration(
-                name=str(row[0]),
-                inverter_efficiency=float(row[1]),
-                motor_pf=float(row[2]),
-                inverter_active_overhead_w=float(row[3]),
-                fan_idle_w=float(row[4]),
-                fan_max_w=float(row[5]),
-                fan_ref_rpm=float(row[6]),
-                pump_min_w=float(row[7]),
-                pump_var_w=float(row[8]),
-                chassis_heater_w=float(row[9]),
-                crank_heater_w=float(row[10]),
-                backup_heater_w=float(row[11]),
-                standby_w=float(row[12]),
-                default_comp_model=row[13],
-            )
-
-        return self._run_db(_op)
+        return self._run_db(_fetch_active_calibration)
 
     def query_energy(
         self,
@@ -473,149 +706,19 @@ class StorageRepository:
         *,
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
+        tz: str | None = None,
     ) -> EnergySummary:
-        start_utc = _ensure_utc(start)
-        end_utc = _ensure_utc(end)
-        cal = self.get_active_calibration()
-        selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
-
-        if bucket == "raw":
-
-            def _op_raw(conn: Any) -> Any:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f"""
-                        SELECT {_BASIS_AGG_COLUMNS}
-                        FROM telemetry_fast
-                        WHERE ts >= %s AND ts < %s
-                        """,
-                        (start_utc, end_utc),
-                    )
-                    return cur.fetchone()
-
-            row = self._run_db(_op_raw)
-            basis = _basis_from_row(row, offset=0)
-            window_hours = (end_utc - start_utc).total_seconds() / 3600.0
-            coverage_pct = (
-                0.0
-                if window_hours <= 0.0
-                else min(100.0, (basis.valid_hours / window_hours) * 100.0)
-            )
-            return EnergySummary(
-                start=start_utc,
-                end=end_utc,
-                model=selected_model,
-                bucket="raw",
-                totals=evaluate_basis_energy(basis, cal),
-                valid_hours=basis.valid_hours,
-                coverage_pct=coverage_pct,
-                sample_count=int(row[11] or 0),
-                gap_capped_count=int(row[12] or 0),
-                compressor_run_hours=basis.compressor_run_hours,
-                avg_inlet_temp_c=_opt_float(row[13]),
-                avg_outlet_temp_c=_opt_float(row[14]),
-                avg_outdoor_temp_c=_opt_float(row[15]),
-                avg_hot_water_temp_c=_opt_float(row[16]),
-                avg_comp_speed_rps=_opt_float(row[17]),
-                avg_poll_latency_ms=_opt_float(row[18]),
-                buckets=[],
-            )
-
-        if bucket not in _BUCKET_INTERVALS:
+        if tz is not None:
+            validate_iana_timezone(tz)
+        if bucket != "raw" and bucket not in _BUCKET_INTERVALS:
             raise ValueError(f"Unsupported bucket {bucket!r}; expected raw|15m|1h|1d")
-        pg_interval, delta = _BUCKET_INTERVALS[bucket]
-
-        def _op_bucketed(conn: Any) -> list[Any]:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"""
-                    SELECT
-                        time_bucket(%s::interval, ts) AS bucket_start,
-                        {_BASIS_AGG_COLUMNS}
-                    FROM telemetry_fast
-                    WHERE ts >= %s AND ts < %s
-                    GROUP BY 1
-                    ORDER BY 1
-                    """,
-                    (pg_interval, start_utc, end_utc),
-                )
-                return list(cur.fetchall())
-
-        rows = self._run_db(_op_bucketed)
-        buckets: list[EnergyBucket] = []
-        basis_list: list[BasisIntegrals] = []
-        total_samples = 0
-        total_gap_capped = 0
-
-        for row in rows:
-            b_start = _ensure_utc(row[0])
-            b_end = b_start + delta
-            basis = _basis_from_row(row, offset=1)
-            basis_list.append(basis)
-            sample_count = int(row[12] or 0)
-            gap_capped_count = int(row[13] or 0)
-            total_samples += sample_count
-            total_gap_capped += gap_capped_count
-
-            clipped_start = max(start_utc, b_start)
-            clipped_end = min(end_utc, b_end)
-            b_window_h = (clipped_end - clipped_start).total_seconds() / 3600.0
-            b_cov = (
-                0.0 if b_window_h <= 0.0 else min(100.0, (basis.valid_hours / b_window_h) * 100.0)
+        return self._run_db(
+            lambda conn: _query_energy_on_conn(
+                conn,
+                start,
+                end,
+                bucket=bucket,
+                model=model,
+                tz=tz,
             )
-            buckets.append(
-                EnergyBucket(
-                    bucket_start=b_start,
-                    bucket_end=b_end,
-                    energy=evaluate_basis_energy(basis, cal),
-                    valid_hours=basis.valid_hours,
-                    coverage_pct=b_cov,
-                    sample_count=sample_count,
-                    gap_capped_count=gap_capped_count,
-                    compressor_run_hours=basis.compressor_run_hours,
-                    avg_inlet_temp_c=_opt_float(row[14]),
-                    avg_outlet_temp_c=_opt_float(row[15]),
-                    avg_outdoor_temp_c=_opt_float(row[16]),
-                    avg_hot_water_temp_c=_opt_float(row[17]),
-                    avg_comp_speed_rps=_opt_float(row[18]),
-                    avg_poll_latency_ms=_opt_float(row[19]),
-                )
-            )
-
-        total_basis = _sum_basis(basis_list)
-        window_hours = (end_utc - start_utc).total_seconds() / 3600.0
-        coverage_pct = (
-            0.0
-            if window_hours <= 0.0
-            else min(100.0, (total_basis.valid_hours / window_hours) * 100.0)
-        )
-
-        return EnergySummary(
-            start=start_utc,
-            end=end_utc,
-            model=selected_model,
-            bucket=bucket,
-            totals=evaluate_basis_energy(total_basis, cal),
-            valid_hours=total_basis.valid_hours,
-            coverage_pct=coverage_pct,
-            sample_count=total_samples,
-            gap_capped_count=total_gap_capped,
-            compressor_run_hours=total_basis.compressor_run_hours,
-            avg_inlet_temp_c=_weighted_avg([(b.avg_inlet_temp_c, b.sample_count) for b in buckets]),
-            avg_outlet_temp_c=_weighted_avg(
-                [(b.avg_outlet_temp_c, b.sample_count) for b in buckets]
-            ),
-            avg_outdoor_temp_c=_weighted_avg(
-                [(b.avg_outdoor_temp_c, b.sample_count) for b in buckets]
-            ),
-            avg_hot_water_temp_c=_weighted_avg(
-                [(b.avg_hot_water_temp_c, b.sample_count) for b in buckets]
-            ),
-            avg_comp_speed_rps=_weighted_avg(
-                [(b.avg_comp_speed_rps, b.sample_count) for b in buckets]
-            ),
-            avg_poll_latency_ms=_weighted_avg(
-                [(b.avg_poll_latency_ms, b.sample_count) for b in buckets]
-            ),
-            buckets=buckets,
         )

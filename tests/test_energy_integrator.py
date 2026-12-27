@@ -11,10 +11,13 @@ import pytest
 from sprsun_monitor.energy import (
     BasisIntegrals,
     BasisIntegrator,
+    ComponentPower,
     PowerCalibration,
     PowerSample,
     evaluate_basis_energy,
+    evaluate_instantaneous_power,
     integrate_jsonl_replay,
+    invert_comp_power_band_kw,
     is_compressor_active,
     resolve_fan_rpm,
 )
@@ -354,3 +357,104 @@ def test_integrate_jsonl_replay_synthetic_fw2325(tmp_path: Path) -> None:
     assert summary.compressor_run_hours == pytest.approx(90.0 / 3600.0)
     assert summary.totals.total_kwh_vi > 0.0
     assert summary.totals.total_kwh_direct > 0.0
+
+
+def test_evaluate_instantaneous_power_parity_idle_and_fixed_pump() -> None:
+    cal = PowerCalibration(pump_min_w=93.0, pump_var_w=0.0)
+
+    # Active heating sample with fan2 precedence and fixed-speed Speed 3 pump (93 W)
+    active = PowerSample(
+        ts=_ts(0),
+        compressor_actual_speed_rps=52.0,
+        motor_power_kw=1.4,
+        motor_voltage_v=136.0,
+        motor_current_a=5.9,
+        dc_fan1_feedback_rpm=0.0,
+        dc_fan2_feedback_rpm=450.0,
+        pump_output_pct=100.0,
+        do6_crank_heater=True,
+    )
+    power = evaluate_instantaneous_power(active, cal)
+    assert isinstance(power, ComponentPower)
+    assert power.pump_w == pytest.approx(93.0)
+    assert power.crank_heater_w == pytest.approx(cal.crank_heater_w)
+    assert power.standby_w == pytest.approx(cal.standby_w)
+    assert power.fan_w > cal.fan_idle_w
+
+    # Exact parity with 1-hour constant trapezoidal integration * 1000
+    integrator = BasisIntegrator(max_gap_s=3600.0)
+    integrator.step(active)
+    basis_1h = integrator.step(active.model_copy(update={"ts": _ts(3600)}))
+    energy_1h = evaluate_basis_energy(basis_1h, cal)
+    assert power.comp_w_vi == pytest.approx(energy_1h.comp_kwh_vi * 1000.0)
+    assert power.comp_w_direct == pytest.approx(energy_1h.comp_kwh_direct * 1000.0)
+    assert power.fan_w == pytest.approx(energy_1h.fan_kwh * 1000.0)
+    assert power.pump_w == pytest.approx(energy_1h.pump_kwh * 1000.0)
+    assert power.chassis_heater_w == pytest.approx(energy_1h.chassis_heater_kwh * 1000.0)
+    assert power.crank_heater_w == pytest.approx(energy_1h.crank_heater_kwh * 1000.0)
+    assert power.backup_heater_w == pytest.approx(energy_1h.backup_heater_kwh * 1000.0)
+    assert power.standby_w == pytest.approx(energy_1h.standby_kwh * 1000.0)
+    assert power.total_w_vi == pytest.approx(energy_1h.total_kwh_vi * 1000.0)
+    assert power.total_w_direct == pytest.approx(energy_1h.total_kwh_direct * 1000.0)
+
+    # Idle sample with 0.2 A current offset is gated to 0 W compressor
+    idle = PowerSample(
+        ts=_ts(60),
+        compressor_actual_speed_rps=0.0,
+        motor_power_kw=0.2,
+        motor_voltage_v=136.0,
+        motor_current_a=0.2,
+        pump_output_pct=0.0,
+    )
+    idle_power = evaluate_instantaneous_power(idle, cal)
+    assert idle_power.comp_w_vi == 0.0
+    assert idle_power.comp_w_direct == 0.0
+    assert idle_power.pump_w == 0.0
+    assert idle_power.fan_w == 0.0
+    assert idle_power.total_w_vi == pytest.approx(cal.standby_w)
+    assert idle_power.total_w_direct == pytest.approx(cal.standby_w)
+
+
+def test_invert_comp_power_band_kw_roundtrip_and_validation() -> None:
+    cal = PowerCalibration(
+        inverter_efficiency=0.94,
+        motor_pf=0.91,
+        inverter_active_overhead_w=30.0,
+    )
+
+    with pytest.raises(ValueError, match="0 <= low_kw < high_kw"):
+        invert_comp_power_band_kw(-0.1, 1.0, cal, "vi")
+    with pytest.raises(ValueError, match="0 <= low_kw < high_kw"):
+        invert_comp_power_band_kw(1.2, 1.2, cal, "direct")
+    with pytest.raises(ValueError, match="0 <= low_kw < high_kw"):
+        invert_comp_power_band_kw(1.5, 1.0, cal, "vi")
+
+    # Clamps below inverter_active_overhead_w (0.03 kW) to 0.0
+    assert invert_comp_power_band_kw(0.0, 0.02, cal, "direct") == (0.0, 0.0)
+    assert invert_comp_power_band_kw(0.0, 0.02, cal, "vi") == (0.0, 0.0)
+
+    # Round-trip consistency for direct model
+    low_dir, high_dir = invert_comp_power_band_kw(0.8, 1.2, cal, "direct")
+    for bound_kw, raw_kw in ((0.8, low_dir), (1.2, high_dir)):
+        sample = PowerSample(
+            ts=_ts(0),
+            compressor_actual_speed_rps=40.0,
+            motor_voltage_v=200.0,
+            motor_power_kw=raw_kw,
+        )
+        assert evaluate_instantaneous_power(sample, cal).comp_w_direct / 1000.0 == pytest.approx(
+            bound_kw
+        )
+
+    # Round-trip consistency for vi model (raw = V * I)
+    low_va, high_va = invert_comp_power_band_kw(1.2, 1.8, cal, "vi")
+    for bound_kw, raw_va in ((1.2, low_va), (1.8, high_va)):
+        sample = PowerSample(
+            ts=_ts(0),
+            compressor_actual_speed_rps=50.0,
+            motor_voltage_v=150.0,
+            motor_current_a=raw_va / 150.0,
+        )
+        assert evaluate_instantaneous_power(sample, cal).comp_w_vi / 1000.0 == pytest.approx(
+            bound_kw
+        )

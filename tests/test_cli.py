@@ -186,3 +186,129 @@ def test_cli_energy_replay_and_validation(tmp_path: Path) -> None:
 
     bad_bucket = runner.invoke(app, ["energy", "--replay", str(dump), "--bucket", "1h"])
     assert bad_bucket.exit_code != 0
+
+    bad_tz_replay = runner.invoke(
+        app, ["energy", "--replay", str(dump), "--tz", "Europe/Warsaw"]
+    )
+    assert bad_tz_replay.exit_code != 0
+
+    bad_tz = runner.invoke(app, ["energy", "--tz", "Invalid/Zone"])
+    assert bad_tz.exit_code != 0
+
+
+def test_cli_serve_and_energy_tz(monkeypatch: object) -> None:
+    from datetime import UTC, datetime, timedelta
+    from typing import Any
+
+    import uvicorn
+
+    from sprsun_monitor.cli import app as cli_mod
+    from sprsun_monitor.energy.models import ComponentEnergy, EnergyBucket, EnergySummary
+
+    captured_uvicorn: dict[str, Any] = {}
+
+    def fake_run(web_app: Any, *, host: str, port: int) -> None:
+        captured_uvicorn["app"] = web_app
+        captured_uvicorn["host"] = host
+        captured_uvicorn["port"] = port
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)  # type: ignore[attr-defined]
+
+    res = runner.invoke(
+        app,
+        ["serve", "--host", "127.0.0.1", "--port", "8181", "--display-tz", "Europe/Warsaw"],
+    )
+    assert res.exit_code == 0, res.output
+    assert captured_uvicorn["host"] == "127.0.0.1"
+    assert captured_uvicorn["port"] == 8181
+    assert captured_uvicorn["app"].state.api_cfg.display_timezone == "Europe/Warsaw"
+
+    bad_serve = runner.invoke(app, ["serve", "--display-tz", "Bad/Zone"])
+    assert bad_serve.exit_code != 0
+
+    # Test sprsun energy --tz passes tz and renders local header
+    captured_query: dict[str, Any] = {}
+    t0 = datetime(2026, 12, 25, 23, 0, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(days=1)
+
+    class DummyRepo:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> DummyRepo:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def query_energy(
+            self,
+            start: datetime,
+            end: datetime,
+            *,
+            bucket: str = "raw",
+            model: str | None = None,
+            tz: str | None = None,
+        ) -> EnergySummary:
+            captured_query["start"] = start
+            captured_query["end"] = end
+            captured_query["bucket"] = bucket
+            captured_query["tz"] = tz
+            zero_e = ComponentEnergy(
+                comp_kwh_vi=1.0,
+                comp_kwh_direct=1.0,
+                fan_kwh=0.1,
+                pump_kwh=0.2,
+                chassis_heater_kwh=0.0,
+                crank_heater_kwh=0.0,
+                backup_heater_kwh=0.0,
+                standby_kwh=0.4,
+                total_kwh_vi=1.7,
+                total_kwh_direct=1.7,
+            )
+            return EnergySummary(
+                start=start,
+                end=end,
+                model="vi",
+                bucket="1d",
+                totals=zero_e,
+                valid_hours=24.0,
+                coverage_pct=100.0,
+                sample_count=100,
+                gap_capped_count=0,
+                compressor_run_hours=10.0,
+                buckets=[
+                    EnergyBucket(
+                        bucket_start=t0,
+                        bucket_end=t1,
+                        energy=zero_e,
+                        valid_hours=24.0,
+                        coverage_pct=100.0,
+                        sample_count=100,
+                        gap_capped_count=0,
+                        compressor_run_hours=10.0,
+                    )
+                ],
+            )
+
+    monkeypatch.setattr(cli_mod, "StorageRepository", DummyRepo)  # type: ignore[attr-defined]
+    res_tz = runner.invoke(
+        app,
+        [
+            "energy",
+            "--from",
+            "2026-12-26T00:00:00",
+            "--to",
+            "2026-12-27T00:00:00",
+            "--bucket",
+            "1d",
+            "--tz",
+            "Europe/Warsaw",
+        ],
+    )
+    assert res_tz.exit_code == 0, res_tz.output
+    assert captured_query["tz"] == "Europe/Warsaw"
+    # Naive 2026-12-26T00:00:00 in Europe/Warsaw (CET +01:00) -> 2026-12-25T23:00:00Z
+    assert captured_query["start"] == datetime(2026, 12, 25, 23, 0, 0, tzinfo=UTC)
+    assert "Bucket Start (Europe/Warsaw)" in res_tz.output
+    assert "2026-12-26 00:00" in res_tz.output

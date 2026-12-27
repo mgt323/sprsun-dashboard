@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 import typer
 from rich.console import Console
@@ -17,11 +18,13 @@ from rich.live import Live
 from rich.table import Table
 
 from sprsun_monitor.config import (
+    ApiConfig,
     ConnectionConfig,
     DatabaseConfig,
     PollerConfig,
     ScanRange,
     parse_range_spec,
+    validate_iana_timezone,
 )
 from sprsun_monitor.discovery.compare import (
     CompareEntry,
@@ -780,14 +783,17 @@ def _parse_since(spec: str) -> timedelta:
     return timedelta(days=value)
 
 
-def _parse_iso_to_utc(value: str, option_name: str) -> datetime:
+def _parse_iso_to_utc(value: str, option_name: str, *, tz: str | None = None) -> datetime:
     try:
         parsed = datetime.fromisoformat(value.strip())
     except ValueError as exc:
         raise typer.BadParameter(f"Invalid ISO timestamp for {option_name}: {value!r}") from exc
     if parsed.tzinfo is None:
-        local_tz = datetime.now().astimezone().tzinfo
-        parsed = parsed.replace(tzinfo=local_tz)
+        if tz is not None:
+            parsed = parsed.replace(tzinfo=ZoneInfo(tz))
+        else:
+            local_tz = datetime.now().astimezone().tzinfo
+            parsed = parsed.replace(tzinfo=local_tz)
     return parsed.astimezone(UTC)
 
 
@@ -798,7 +804,7 @@ def _build_db_config(db_url: str | None) -> DatabaseConfig:
     return defaults
 
 
-def _render_energy_tables(summary: EnergySummary) -> None:
+def _render_energy_tables(summary: EnergySummary, *, tz: str | None = None) -> None:
     totals = summary.totals
     comp_val = totals.comp_kwh_vi if summary.model == "vi" else totals.comp_kwh_direct
     total_val = totals.total_kwh_vi if summary.model == "vi" else totals.total_kwh_direct
@@ -806,7 +812,9 @@ def _render_energy_tables(summary: EnergySummary) -> None:
     table = Table(
         title=(
             f"Energy Summary ({summary.start.isoformat()} → {summary.end.isoformat()}, "
-            f"model={summary.model}, bucket={summary.bucket})"
+            f"model={summary.model}, bucket={summary.bucket}"
+            + (f", tz={tz}" if tz is not None else "")
+            + ")"
         )
     )
     table.add_column("Metric", style="bold")
@@ -832,8 +840,10 @@ def _render_energy_tables(summary: EnergySummary) -> None:
     console.print(table)
 
     if summary.buckets:
+        display_zone = ZoneInfo(tz) if tz is not None else UTC
+        tz_label = tz if tz is not None else "UTC"
         btable = Table(title=f"Bucket Breakdown ({summary.bucket})")
-        btable.add_column("Bucket Start (UTC)", style="cyan", no_wrap=True)
+        btable.add_column(f"Bucket Start ({tz_label})", style="cyan", no_wrap=True)
         btable.add_column("Total kWh", justify="right", style="green")
         btable.add_column("Comp kWh", justify="right")
         btable.add_column("Cov %", justify="right")
@@ -846,7 +856,7 @@ def _render_energy_tables(summary: EnergySummary) -> None:
             b_comp = b.energy.comp_kwh_vi if summary.model == "vi" else b.energy.comp_kwh_direct
             b_total = b.energy.total_kwh_vi if summary.model == "vi" else b.energy.total_kwh_direct
             btable.add_row(
-                b.bucket_start.strftime("%Y-%m-%d %H:%M"),
+                b.bucket_start.astimezone(display_zone).strftime("%Y-%m-%d %H:%M"),
                 f"{b_total:.3f}",
                 f"{b_comp:.3f}",
                 f"{b.coverage_pct:.1f}%",
@@ -1012,6 +1022,54 @@ def db_status(
 
 
 @app.command()
+def serve(
+    host: Annotated[
+        str | None, typer.Option("--host", help="Bind host (default from SPRSUN_API_HOST).")
+    ] = None,
+    port: Annotated[
+        int | None, typer.Option("--port", help="Bind port (default from SPRSUN_API_PORT).")
+    ] = None,
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+    registers: Annotated[
+        Path | None, typer.Option("--registers", help="Override registers.yaml path.")
+    ] = None,
+    display_tz: Annotated[
+        str | None,
+        typer.Option("--display-tz", help="Override display IANA timezone (e.g. Europe/Warsaw)."),
+    ] = None,
+) -> None:
+    """Serve the read-only Phase 3 FastAPI query API and static ECharts dashboard."""
+    import uvicorn
+
+    from sprsun_monitor.api import create_app
+
+    validated_tz: str | None = None
+    if display_tz is not None:
+        try:
+            validated_tz = validate_iana_timezone(display_tz)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+    api_defaults = ApiConfig()
+    updates: dict[str, object] = {}
+    if host is not None:
+        updates["host"] = host
+    if port is not None:
+        updates["port"] = port
+    if registers is not None:
+        updates["registers_path"] = registers
+    if validated_tz is not None:
+        updates["display_timezone"] = validated_tz
+    api_cfg = api_defaults.model_copy(update=updates) if updates else api_defaults
+    db_cfg = _build_db_config(db_url)
+
+    web_app = create_app(api_cfg=api_cfg, db_cfg=db_cfg)
+    uvicorn.run(web_app, host=api_cfg.host, port=api_cfg.port)
+
+
+@app.command()
 def energy(
     since: Annotated[
         str | None, typer.Option("--since", help="Relative window: <N>m, <N>h, or <N>d.")
@@ -1027,6 +1085,10 @@ def energy(
     ] = "raw",
     model: Annotated[
         str | None, typer.Option("--model", help="Compressor model: vi|direct.")
+    ] = None,
+    tz: Annotated[
+        str | None,
+        typer.Option("--tz", help="IANA timezone for local 1d buckets and display (DB mode)."),
     ] = None,
     db_url: Annotated[
         str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
@@ -1050,12 +1112,21 @@ def energy(
             raise typer.BadParameter(f"Invalid --model {model!r}; expected vi|direct.")
         typed_model = model_norm  # type: ignore[assignment]
 
+    validated_tz: str | None = None
+    if tz is not None:
+        try:
+            validated_tz = validate_iana_timezone(tz)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
     if since is not None and (from_ts is not None or to_ts is not None):
         raise typer.BadParameter("Cannot combine --since with --from or --to.")
     if to_ts is not None and from_ts is None:
         raise typer.BadParameter("--to requires --from.")
 
     if replay_path is not None:
+        if validated_tz is not None:
+            raise typer.BadParameter("--tz is not supported with --replay.")
         if typed_bucket != "raw":
             raise typer.BadParameter("--bucket other than 'raw' is not supported with --replay.")
         start_opt: datetime | None = None
@@ -1086,8 +1157,12 @@ def energy(
             end_dt = datetime.now(UTC)
             start_dt = end_dt - delta
         elif from_ts is not None:
-            start_dt = _parse_iso_to_utc(from_ts, "--from")
-            end_dt = _parse_iso_to_utc(to_ts, "--to") if to_ts is not None else datetime.now(UTC)
+            start_dt = _parse_iso_to_utc(from_ts, "--from", tz=validated_tz)
+            end_dt = (
+                _parse_iso_to_utc(to_ts, "--to", tz=validated_tz)
+                if to_ts is not None
+                else datetime.now(UTC)
+            )
             if start_dt >= end_dt:
                 raise typer.BadParameter("--from must be earlier than --to.")
         else:
@@ -1101,11 +1176,15 @@ def energy(
             statement_timeout_ms=db_cfg.statement_timeout_ms,
         ) as repo:
             summary = repo.query_energy(
-                start_dt, end_dt, bucket=typed_bucket, model=typed_model
+                start_dt,
+                end_dt,
+                bucket=typed_bucket,
+                model=typed_model,
+                tz=validated_tz,
             )
 
     if json_out:
         typer.echo(json.dumps(summary.model_dump(mode="json"), indent=2))
         return
 
-    _render_energy_tables(summary)
+    _render_energy_tables(summary, tz=validated_tz)

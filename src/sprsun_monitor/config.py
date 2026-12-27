@@ -4,11 +4,24 @@ from __future__ import annotations
 
 from pathlib import Path
 from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sprsun_monitor.modbus.types import FramerMode, FunctionCode
+
+
+def validate_iana_timezone(tz: str) -> str:
+    """Validate an IANA timezone name, converting ZoneInfoNotFoundError to ValueError."""
+    cleaned = tz.strip()
+    if not cleaned:
+        raise ValueError("Timezone must be a non-empty IANA timezone name")
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"Invalid IANA timezone: {tz!r}") from exc
+    return cleaned
 
 
 def parse_range_spec(spec: str) -> tuple[int, int]:
@@ -114,6 +127,77 @@ class PollerConfig(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+
+class FoulingBand(BaseModel):
+    """Calibrated AC compressor kW load band for seasonal ΔT fouling tracking."""
+
+    id: str
+    label: str
+    low_kw: float = Field(ge=0.0)
+    high_kw: float = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> FoulingBand:
+        if self.low_kw >= self.high_kw:
+            raise ValueError(
+                f"Fouling band {self.id!r} requires low_kw ({self.low_kw}) < "
+                f"high_kw ({self.high_kw})"
+            )
+        return self
+
+
+DEFAULT_FOULING_BANDS_KW: tuple[FoulingBand, ...] = (
+    FoulingBand(id="low", label="0.8–1.2 kW", low_kw=0.8, high_kw=1.2),
+    FoulingBand(id="mid", label="1.2–1.8 kW", low_kw=1.2, high_kw=1.8),
+    FoulingBand(id="high", label="1.8–2.6 kW", low_kw=1.8, high_kw=2.6),
+)
+
+
+class ApiConfig(BaseSettings):
+    """Read-only Phase 3 FastAPI dashboard service settings."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_API_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    host: str = "0.0.0.0"
+    port: int = Field(default=8080, ge=1, le=65535)
+    display_timezone: str = "Europe/Warsaw"
+    statement_timeout_ms: int = Field(default=15000, ge=100, le=300000)
+    registers_path: Path = Field(
+        default=Path("config/registers.yaml"),
+        validation_alias=AliasChoices(
+            "SPRSUN_API_REGISTERS_PATH",
+            "SPRSUN_REGISTERS_PATH",
+            "registers_path",
+        ),
+    )
+    pool_min_size: int = Field(default=1, ge=1, le=50)
+    pool_max_size: int = Field(default=6, ge=1, le=100)
+    pool_timeout_s: float = Field(default=2.5, gt=0.0, le=60.0)
+    stale_threshold_s: float = Field(default=90.0, gt=0.0)
+    fouling_min_samples: int = Field(default=10, ge=1, le=500)
+    fouling_bands_kw: list[FoulingBand] = Field(
+        default_factory=lambda: list(DEFAULT_FOULING_BANDS_KW)
+    )
+
+    @field_validator("display_timezone")
+    @classmethod
+    def _validate_display_timezone(cls, value: str) -> str:
+        return validate_iana_timezone(value)
+
+    @model_validator(mode="after")
+    def _validate_pool_sizes(self) -> ApiConfig:
+        if self.pool_max_size < self.pool_min_size:
+            raise ValueError(
+                f"pool_max_size ({self.pool_max_size}) must be >= "
+                f"pool_min_size ({self.pool_min_size})"
+            )
+        return self
 
 
 class ScanRange(BaseModel):

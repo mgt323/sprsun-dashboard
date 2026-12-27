@@ -7,9 +7,50 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from sprsun_monitor.energy.models import BasisIntegrals
+
+# Canonical mapping from RegisterDef.key (config/registers.yaml) to TelemetryFastRow columns.
+VERIFIED_FLOAT_FIELDS: dict[str, str] = {
+    "inlet_temp": "inlet_temp_c",
+    "outlet_temp": "outlet_temp_c",
+    "outdoor_temp": "outdoor_temp_c",
+    "discharge_gas_temp": "discharge_gas_temp_c",
+    "suction_gas_temp": "suction_gas_temp_c",
+    "hot_water_temp": "hot_water_temp_c",
+    "coil_temp": "coil_temp_c",
+    "evaporation_temp": "evaporation_temp_c",
+    "suction_superheat": "suction_superheat_k",
+    "discharge_pressure": "discharge_pressure_bar",
+    "suction_pressure": "suction_pressure_bar",
+    "fan_output_pct": "fan_output_pct",
+    "pump_output_pct": "pump_output_pct",
+    "compressor_required_capacity_pct": "comp_req_capacity_pct",
+    "compressor_actual_capacity_pct": "comp_act_capacity_pct",
+    "compressor_actual_speed_rps": "comp_act_speed_rps",
+    "motor_power_kw": "motor_power_kw",
+    "motor_current_a": "motor_current_a",
+}
+
+VERIFIED_INT_FIELDS: dict[str, str] = {
+    "dc_fan1_output_rpm": "dc_fan1_output_rpm",
+    "dc_fan1_feedback_rpm": "dc_fan1_feedback_rpm",
+    "dc_fan2_output_rpm": "dc_fan2_output_rpm",
+    "dc_fan2_feedback_rpm": "dc_fan2_feedback_rpm",
+    "motor_voltage_v": "motor_voltage_v",
+}
+
+VERIFIED_BOOL_FIELDS: dict[str, str] = {
+    "do2_fan_low_speed": "do2_fan_low_speed",
+    "do6_crank_heater": "do6_crank_heater",
+}
+
 
 class StorageUnavailableError(RuntimeError):
     """Raised when the backing database is unreachable or disconnects transiently."""
+
+
+class StorageTimeoutError(StorageUnavailableError):
+    """Raised when a PostgreSQL statement is canceled due to statement_timeout."""
 
 
 class TelemetryFastRow(BaseModel):
@@ -97,7 +138,7 @@ class ConfigSnapshotRow(BaseModel):
     ts: datetime
     fingerprint: str
     reason: Literal["startup", "changed", "audit"]
-    blocks: dict[str, list[int] | list[bool]]
+    blocks: dict[str, list[int] | list[bool]] = Field(default_factory=dict)
     diff: dict[str, dict[str, int | bool]] = Field(default_factory=dict)
     poll_latency_ms: float
     recovered_retries: int = 0
@@ -110,3 +151,97 @@ class MigrationRecord(BaseModel):
     checksum: str
     applied: bool
     applied_at: datetime | None = None
+
+
+class RelayBitStats(BaseModel):
+    """Bucketed FC02 discrete bit duty-cycle statistics."""
+
+    duty_pct: float | None = None
+    any_active: bool = False
+
+
+class TelemetryBucketRow(BaseModel):
+    """Downsampled telemetry bucket with averaged probes, summed basis, and FC02 duty cycles."""
+
+    bucket_start: datetime
+    bucket_end: datetime
+    inlet_temp_c: float | None = None
+    outlet_temp_c: float | None = None
+    outdoor_temp_c: float | None = None
+    hot_water_temp_c: float | None = None
+    coil_temp_c: float | None = None
+    discharge_gas_temp_c: float | None = None
+    suction_gas_temp_c: float | None = None
+    evaporation_temp_c: float | None = None
+    suction_superheat_k: float | None = None
+    discharge_pressure_bar: float | None = None
+    suction_pressure_bar: float | None = None
+    comp_act_speed_rps: float | None = None
+    comp_req_capacity_pct: float | None = None
+    comp_act_capacity_pct: float | None = None
+    fan_rpm: float | None = None
+    pump_output_pct: float | None = None
+    ext_power_w: float | None = None
+    basis: BasisIntegrals
+    sample_count: int
+    gap_capped_count: int
+    fc02_bits: dict[int, RelayBitStats] = Field(default_factory=dict)
+
+
+class FoulingBandStat(BaseModel):
+    """Daily steady-state ΔT statistics for one compressor load band."""
+
+    median_delta_t_c: float | None = None
+    sample_count: int
+
+
+class FoulingDayRow(BaseModel):
+    """Daily steady-state plate heat exchanger fouling summary."""
+
+    day_start: datetime
+    avg_outdoor_temp_c: float | None = None
+    bands: dict[str, FoulingBandStat] = Field(default_factory=dict)
+
+
+class DiagnosticsTierSummary(BaseModel):
+    """Aggregated link health summary for one poller tier."""
+
+    total_cycles: int = 0
+    ok_cycles: int = 0
+    ok_rate_pct: float | None = None
+    p50_latency_ms: float | None = None
+    p95_latency_ms: float | None = None
+    max_latency_ms: float | None = None
+    total_recovered_retries: int = 0
+    total_errors: int = 0
+
+
+class DiagnosticsSummary(BaseModel):
+    """Combined fast and slow poller tier health summaries."""
+
+    fast: DiagnosticsTierSummary = Field(default_factory=DiagnosticsTierSummary)
+    slow: DiagnosticsTierSummary = Field(default_factory=DiagnosticsTierSummary)
+
+
+class DiagnosticsBucketRow(BaseModel):
+    """Time-bucketed fast-tier poller/EW11 link metrics."""
+
+    bucket_start: datetime
+    bucket_end: datetime
+    fast_cycles: int
+    fast_failed: int
+    avg_latency_ms: float | None = None
+    max_latency_ms: float | None = None
+    recovered_retries: int
+    error_count: int
+
+
+class DiagnosticsReport(BaseModel):
+    """Complete poller/EW11 diagnostics response payload from storage."""
+
+    start: datetime
+    end: datetime
+    bucket: Literal["15m", "1h", "1d"]
+    summary: DiagnosticsSummary
+    series: list[DiagnosticsBucketRow] = Field(default_factory=list)
+    recent_errors: list[PollDiagnosticRow] = Field(default_factory=list)
