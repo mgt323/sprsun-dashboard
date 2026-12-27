@@ -18,6 +18,7 @@ from sprsun_monitor.api.schemas import (
     CalibrationResponse,
     ConfigSnapshotItem,
     ConfigSnapshotsResponse,
+    CurrentWeatherSnapshot,
     DiagnosticsResponse,
     DutyCycleRelaySeries,
     EnergyResponse,
@@ -34,8 +35,11 @@ from sprsun_monitor.api.schemas import (
     SteppedRelaySeries,
     TelemetryResponse,
     TelemetrySeriesPayload,
+    WeatherHourlyItem,
+    WeatherResponse,
 )
-from sprsun_monitor.config import ApiConfig, validate_iana_timezone
+from sprsun_monitor.config import ApiConfig, WeatherConfig, validate_iana_timezone
+from sprsun_monitor.energy.cop import classify_frost_risk, evaluate_live_cop
 from sprsun_monitor.energy.integrator import (
     evaluate_basis_energy,
     evaluate_instantaneous_power,
@@ -48,7 +52,7 @@ from sprsun_monitor.energy.state import (
     compute_dhw_trend_c_per_h,
 )
 from sprsun_monitor.registers.schema import RegisterMap
-from sprsun_monitor.storage.models import StorageUnavailableError
+from sprsun_monitor.storage.models import StorageUnavailableError, WeatherHourlyRow
 from sprsun_monitor.storage.repository import telemetry_row_to_power_sample
 
 router = APIRouter()
@@ -232,6 +236,51 @@ def _opt_candidate_num(value: object) -> float | None:
     return None
 
 
+def _get_weather_cfg(request: Request) -> WeatherConfig:
+    cfg = getattr(request.app.state, "weather_cfg", None)
+    return cfg if isinstance(cfg, WeatherConfig) else WeatherConfig()
+
+
+def _to_weather_item(row: WeatherHourlyRow) -> WeatherHourlyItem:
+    return WeatherHourlyItem(
+        ts=row.ts,
+        temperature_2m=row.temperature_2m,
+        relative_humidity_2m=row.relative_humidity_2m,
+        dew_point_2m=row.dew_point_2m,
+        cloud_cover=row.cloud_cover,
+        wind_speed_10m=row.wind_speed_10m,
+        precipitation=row.precipitation,
+        weather_code=row.weather_code,
+        shortwave_radiation=row.shortwave_radiation,
+        direct_radiation=row.direct_radiation,
+        diffuse_radiation=row.diffuse_radiation,
+        surface_pressure=row.surface_pressure,
+        frost_risk=classify_frost_risk(
+            row.temperature_2m,
+            row.relative_humidity_2m,
+            row.dew_point_2m,
+        ),
+        model=row.model,
+        fetched_at=row.fetched_at,
+    )
+
+
+def _to_current_weather(
+    row: WeatherHourlyRow | None,
+    now_utc: datetime,
+    weather_cfg: WeatherConfig,
+) -> CurrentWeatherSnapshot | None:
+    if row is None:
+        return None
+    item = _to_weather_item(row)
+    ts_stale = (now_utc - row.ts).total_seconds() > weather_cfg.stale_threshold_s
+    fetch_stale = (
+        row.fetched_at is None
+        or (now_utc - row.fetched_at).total_seconds() > weather_cfg.stale_threshold_s
+    )
+    return CurrentWeatherSnapshot(**item.model_dump(), is_stale=(ts_stale or fetch_stale))
+
+
 @router.get("/health", response_model=HealthResponse)
 def get_health(request: Request) -> HealthResponse | JSONResponse:
     """Verify DB connectivity, schema readiness, and latest sample age."""
@@ -268,10 +317,57 @@ def get_health(request: Request) -> HealthResponse | JSONResponse:
 
 @router.get("/api/v1/metadata", response_model=MetadataResponse)
 def get_metadata(request: Request) -> MetadataResponse:
-    """Return register, FC02 bit, fouling band, and display timezone metadata."""
+    """Return register, FC02 bit, fouling band, COP, weather, and display timezone metadata."""
     _repo, reg_map, api_cfg, _now_fn = _get_state(request)
     fast_interval_s = getattr(request.app.state, "fast_interval_s", 25.0)
-    return build_metadata_response(reg_map, api_cfg, fast_interval_s=fast_interval_s)
+    weather_cfg = _get_weather_cfg(request)
+    return build_metadata_response(
+        reg_map,
+        api_cfg,
+        fast_interval_s=fast_interval_s,
+        weather_cfg=weather_cfg,
+    )
+
+
+@router.get("/api/v1/weather", response_model=WeatherResponse)
+def get_weather(
+    request: Request,
+    preset: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    include_forecast: bool = True,
+    forecast_hours: int = Query(default=48, ge=1, le=168),
+    tz: str | None = None,
+) -> WeatherResponse:
+    """Return current, historical, and forecast Open-Meteo hourly weather rows."""
+    repo, _reg_map, api_cfg, now_fn = _get_state(request)
+    weather_cfg = _get_weather_cfg(request)
+    now_utc = now_fn()
+    start_utc, end_utc, validated_tz = _resolve_window(
+        preset=preset,
+        start=start,
+        end=end,
+        tz=tz,
+        default_preset="24h",
+        allowed_presets=None,
+        api_cfg=api_cfg,
+        now_utc=now_utc,
+    )
+    result = repo.query_weather(
+        start_utc,
+        end_utc,
+        now_utc=now_utc,
+        include_forecast=include_forecast,
+        forecast_hours=forecast_hours,
+    )
+    return WeatherResponse(
+        start=start_utc,
+        end=end_utc,
+        tz=validated_tz,
+        current=_to_current_weather(result.current, now_utc, weather_cfg),
+        history=[_to_weather_item(r) for r in result.history],
+        forecast=[_to_weather_item(r) for r in result.forecast],
+    )
 
 
 @router.get("/api/v1/live", response_model=LiveResponse)
@@ -279,19 +375,25 @@ def get_live(
     request: Request,
     model: Literal["vi", "direct"] | None = None,
 ) -> LiveResponse:
-    """Return latest telemetry snapshot, instantaneous power breakdown, and link status."""
+    """Return latest telemetry snapshot, power breakdown, live COP, weather, and link status."""
     repo, reg_map, api_cfg, now_fn = _get_state(request)
-    cal = repo.get_active_calibration()
+    weather_cfg = _get_weather_cfg(request)
+    now_utc = now_fn()
+    snapshot = repo.fetch_live_snapshot(now_utc)
+    cal = snapshot.calibration
     selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
-    row = repo.fetch_latest_telemetry()
+    current_weather = _to_current_weather(snapshot.current_weather, now_utc, weather_cfg)
+
+    row = snapshot.latest_telemetry
     if row is None:
         return LiveResponse(
             has_data=False,
             is_stale=True,
             selected_model=selected_model,
+            cop=None,
+            weather=current_weather,
         )
 
-    now_utc = now_fn()
     sample_age_s = max(0.0, round((now_utc - row.ts).total_seconds(), 2))
     is_stale = sample_age_s > api_cfg.stale_threshold_s
 
@@ -304,7 +406,24 @@ def get_live(
         row.pump_output_pct,
         row.raw_fc02_0_14_mask,
     )
-    dhw_trend_c_per_h = compute_dhw_trend_c_per_h(repo.fetch_dhw_trend_samples(row.ts))
+    dhw_trend_c_per_h = compute_dhw_trend_c_per_h(snapshot.dhw_trend_samples)
+
+    total_w = power_w.total_w_vi if selected_model == "vi" else power_w.total_w_direct
+    comp_w = power_w.comp_w_vi if selected_model == "vi" else power_w.comp_w_direct
+    live_cop = evaluate_live_cop(
+        sample,
+        operating_state=operating_state,
+        inlet_temp_c=row.inlet_temp_c,
+        outlet_temp_c=row.outlet_temp_c,
+        hot_water_temp_c=row.hot_water_temp_c,
+        discharge_gas_temp_c=row.discharge_gas_temp_c,
+        evaporation_temp_c=row.evaporation_temp_c,
+        candidates=row.candidates,
+        total_w=total_w,
+        comp_w=comp_w,
+        flow_lpm=api_cfg.estimated_flow_lpm,
+        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
+    )
 
     fc02_bits_meta = build_fc02_bits_metadata(reg_map)
     fc02_state: dict[str, bool | None] = {}
@@ -315,8 +434,6 @@ def get_live(
             else row.raw_fc02_178_186_mask
         )
         fc02_state[bit.key] = None if mask is None else bool((mask >> bit.bit_offset) & 1)
-
-    latest_diag = repo.fetch_latest_diagnostic(tier="fast")
 
     return LiveResponse(
         has_data=True,
@@ -357,7 +474,9 @@ def get_live(
         power_w=power_w,
         selected_model=selected_model,
         ext_power_w=row.ext_power_w,
-        latest_diagnostic=latest_diag,
+        latest_diagnostic=snapshot.latest_diagnostic,
+        cop=live_cop,
+        weather=current_weather,
     )
 
 
@@ -696,6 +815,8 @@ def get_energy(
         bucket=resolved_bucket,
         model=model,
         tz=validated_tz,
+        flow_lpm=api_cfg.estimated_flow_lpm,
+        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
     )
     return EnergyResponse(**summary.model_dump(), tz=validated_tz)
 
@@ -711,6 +832,7 @@ def get_energy_temperature_profile(
 ) -> EnergyTemperatureProfileResponse:
     """Return clean active-heating power buckets and 1d energy signature vs. clean B3."""
     repo, _reg_map, api_cfg, now_fn = _get_state(request)
+    now_utc = now_fn()
     start_utc, end_utc, validated_tz = _resolve_window(
         preset=preset,
         start=start,
@@ -719,13 +841,16 @@ def get_energy_temperature_profile(
         default_preset="24h",
         allowed_presets=None,
         api_cfg=api_cfg,
-        now_utc=now_fn(),
+        now_utc=now_utc,
     )
     profile = repo.query_energy_temperature_profile(
         start_utc,
         end_utc,
         model=model,
         tz=validated_tz,
+        flow_lpm=api_cfg.estimated_flow_lpm,
+        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
+        now_utc=now_utc,
     )
     return EnergyTemperatureProfileResponse(**profile.model_dump())
 

@@ -85,6 +85,36 @@ services:
     networks:
       - sprsun_net
 
+  weather:
+    build: .
+    command: ["weather"]
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      SPRSUN_DB_URL: ""
+      SPRSUN_DB_HOST: timescaledb
+      SPRSUN_DB_PORT: "5432"
+      SPRSUN_WEATHER_HEARTBEAT_PATH: /tmp/weather.healthy
+      TZ: UTC
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, time; p='/tmp/weather.healthy'; limit=max(7200.0, 2.5*float(os.getenv('SPRSUN_WEATHER_POLL_INTERVAL_S','3600'))); sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<limit else 1)",
+        ]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    networks:
+      - sprsun_net
+
 volumes:
   timescaledb_data:
 

@@ -112,6 +112,10 @@ class EnergyBucket(BaseModel):
     avg_hot_water_temp_c: float | None = None
     avg_comp_speed_rps: float | None = None
     avg_poll_latency_ms: float | None = None
+    est_thermal_kwh_net: float | None = None
+    est_thermal_kwh_heating_only: float | None = None
+    est_scop: float | None = None
+    avg_cop_carnot: float | None = None
 
 
 class EnergySummary(BaseModel):
@@ -133,4 +137,8 @@ class EnergySummary(BaseModel):
     avg_hot_water_temp_c: float | None = None
     avg_comp_speed_rps: float | None = None
     avg_poll_latency_ms: float | None = None
+    est_thermal_kwh_net: float | None = None
+    est_thermal_kwh_heating_only: float | None = None
+    est_scop: float | None = None
+    avg_cop_carnot: float | None = None
     buckets: list[EnergyBucket] = Field(default_factory=list)

@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
 from sprsun_monitor.api.routes import router as api_router
-from sprsun_monitor.config import ApiConfig, DatabaseConfig, PollerConfig
+from sprsun_monitor.config import ApiConfig, DatabaseConfig, PollerConfig, WeatherConfig
 from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import StorageTimeoutError, StorageUnavailableError
@@ -45,6 +45,7 @@ def create_app(
     reg_map: RegisterMap | None = None,
     api_cfg: ApiConfig | None = None,
     db_cfg: DatabaseConfig | None = None,
+    weather_cfg: WeatherConfig | None = None,
     fast_interval_s: float | None = None,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     static_dir: Path | None = None,
@@ -52,6 +53,7 @@ def create_app(
     """Create the read-only FastAPI dashboard and query service."""
     resolved_api_cfg = api_cfg or ApiConfig()
     resolved_db_cfg = db_cfg or DatabaseConfig()
+    resolved_weather_cfg = weather_cfg or WeatherConfig()
     resolved_reg_map = reg_map or load_register_map(resolved_api_cfg.registers_path)
     resolved_fast_interval = (
         fast_interval_s if fast_interval_s is not None else PollerConfig().fast_interval_s
@@ -97,6 +99,7 @@ def create_app(
     app.state.repo = repo
     app.state.reg_map = resolved_reg_map
     app.state.api_cfg = resolved_api_cfg
+    app.state.weather_cfg = resolved_weather_cfg
     app.state.fast_interval_s = resolved_fast_interval
     app.state.now_fn = now_fn
 

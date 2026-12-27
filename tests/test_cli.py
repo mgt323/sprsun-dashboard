@@ -312,3 +312,56 @@ def test_cli_serve_and_energy_tz(monkeypatch: object) -> None:
     assert captured_query["start"] == datetime(2026, 12, 25, 23, 0, 0, tzinfo=UTC)
     assert "Bucket Start (Europe/Warsaw)" in res_tz.output
     assert "2026-12-26 00:00" in res_tz.output
+
+
+def test_cli_weather_once_success_and_failure(monkeypatch: object) -> None:
+    from typing import Any
+
+    from sprsun_monitor import weather as weather_pkg
+    from sprsun_monitor.cli import app as cli_mod
+    from sprsun_monitor.weather import client as weather_client_mod
+
+    class DummyRepo:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> DummyRepo:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    class DummyClient:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> DummyClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    should_fail = False
+
+    class DummyService:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def sync_once(self, *, migrate: bool = True) -> int:
+            assert migrate is True
+            if should_fail:
+                raise weather_client_mod.WeatherClientError("upstream 503")
+            return 240
+
+    monkeypatch.setattr(cli_mod, "StorageRepository", DummyRepo)  # type: ignore[attr-defined]
+    monkeypatch.setattr(weather_pkg, "OpenMeteoClient", DummyClient)  # type: ignore[attr-defined]
+    monkeypatch.setattr(weather_pkg, "WeatherSyncService", DummyService)  # type: ignore[attr-defined]
+
+    ok = runner.invoke(app, ["weather", "--once", "--forecast-days", "3"])
+    assert ok.exit_code == 0, ok.output
+    assert "upserted=240" in ok.output
+
+    should_fail = True
+    fail = runner.invoke(app, ["weather", "--once"])
+    assert fail.exit_code == 1
+    assert "upstream 503" in fail.output

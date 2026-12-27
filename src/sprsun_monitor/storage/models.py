@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from sprsun_monitor.energy.models import BasisIntegrals
+from sprsun_monitor.energy.models import BasisIntegrals, PowerCalibration
 
 # Canonical mapping from RegisterDef.key (config/registers.yaml) to TelemetryFastRow columns.
 VERIFIED_FLOAT_FIELDS: dict[str, str] = {
@@ -271,6 +271,51 @@ class DailySignaturePoint(BaseModel):
     comp_run_hours: float
     defrost_count: int
     defrost_minutes: float
+    weather_temp_c: float | None = None
+    weather_rh_pct: float | None = None
+    weather_solar_wm2: float | None = None
+    outdoor_temp_source: Literal["open_meteo", "b3_clean"] = "b3_clean"
+    est_thermal_kwh_net: float | None = None
+    est_thermal_kwh_heating_only: float | None = None
+    est_scop: float | None = None
+    avg_cop_carnot: float | None = None
+
+
+class WeatherHourlyRow(BaseModel):
+    """One hourly Open-Meteo row matching `weather_hourly`."""
+
+    ts: datetime
+    temperature_2m: float | None = None
+    relative_humidity_2m: float | None = None
+    dew_point_2m: float | None = None
+    cloud_cover: float | None = None
+    wind_speed_10m: float | None = None
+    precipitation: float | None = None
+    weather_code: int | None = None
+    shortwave_radiation: float | None = None
+    direct_radiation: float | None = None
+    diffuse_radiation: float | None = None
+    surface_pressure: float | None = None
+    model: str
+    fetched_at: datetime | None = None
+
+
+class WeatherQueryResult(BaseModel):
+    """Combined current, historical, and forecast weather rows from one DB checkout."""
+
+    current: WeatherHourlyRow | None = None
+    history: list[WeatherHourlyRow] = Field(default_factory=list)
+    forecast: list[WeatherHourlyRow] = Field(default_factory=list)
+
+
+class LiveSnapshotData(BaseModel):
+    """Consolidated live-endpoint payload fetched on a single pool checkout."""
+
+    calibration: PowerCalibration
+    latest_telemetry: TelemetryFastRow | None = None
+    dhw_trend_samples: list[tuple[datetime, float | None, bool]] = Field(default_factory=list)
+    latest_diagnostic: PollDiagnosticRow | None = None
+    current_weather: WeatherHourlyRow | None = None
 
 
 class EnergyTemperatureProfile(BaseModel):
