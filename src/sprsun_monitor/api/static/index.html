@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Sprsun Heat Pump Monitor</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -14,6 +15,7 @@
         <p class="brand-sub" id="device-subtitle">Loading metadata…</p>
       </div>
       <div class="status-cluster">
+        <span class="pill pill-state-offline" id="operating-state-pill" title="Current heat pump operating state">Offline</span>
         <span class="pill pill-muted" id="status-pill" title="Latest telemetry sample age">Connecting…</span>
         <span class="pill pill-muted" id="tz-pill" title="Display timezone">UTC</span>
       </div>
@@ -58,56 +60,71 @@
 
     <section class="kpi-strip" id="kpi-strip" aria-label="Live heat pump snapshot">
       <article class="kpi-card" id="kpi-hydraulics">
-        <div class="kpi-label">CO Water Loop (B2 / B1)</div>
+        <div class="kpi-label">Supply / Return &amp; ΔT</div>
         <div class="kpi-primary" id="kpi-b2-b1">—</div>
         <div class="kpi-sub" id="kpi-delta-t">ΔT: —</div>
       </article>
 
       <article class="kpi-card" id="kpi-dhw">
-        <div class="kpi-label">DHW Tank (B8) &amp; Bleed</div>
-        <div class="kpi-primary" id="kpi-b8">—</div>
+        <div class="kpi-label">DHW Tank (B8)</div>
+        <div class="kpi-primary" id="kpi-b8"><span id="kpi-b8-val">—</span> <span class="kpi-trend" id="kpi-dhw-trend"></span></div>
         <div class="kpi-sub" id="kpi-b8-minus-b2">B8 − B2: —</div>
       </article>
 
       <article class="kpi-card" id="kpi-outdoor">
-        <div class="kpi-label">Outdoor &amp; Coil (B3 / B9)</div>
+        <div class="kpi-label">Outdoor (B3)</div>
         <div class="kpi-primary" id="kpi-b3">—</div>
-        <div class="kpi-sub" id="kpi-b9">Coil B9: —</div>
-      </article>
-
-      <article class="kpi-card" id="kpi-refrigerant">
-        <div class="kpi-label">Refrigerant (B4 / B5 / B6 / B7)</div>
-        <div class="kpi-primary" id="kpi-b4-b5">—</div>
-        <div class="kpi-sub" id="kpi-b6-b7">P: —</div>
+        <div class="kpi-sub" id="kpi-b3-sub">Coil B9: —</div>
       </article>
 
       <article class="kpi-card" id="kpi-power">
-        <div class="kpi-label">Instantaneous Power <span class="badge" id="kpi-model-badge">VI</span></div>
+        <div class="kpi-label">Power &amp; Today <span class="badge" id="kpi-model-badge">VI</span></div>
         <div class="kpi-primary" id="kpi-total-w">—</div>
-        <div class="kpi-sub" id="kpi-power-breakdown">Comp: — • Fan: — • Pump: —</div>
-      </article>
-
-      <article class="kpi-card" id="kpi-actuators">
-        <div class="kpi-label">Actuators &amp; Heaters</div>
-        <div class="kpi-primary" id="kpi-comp-rps">—</div>
-        <div class="kpi-sub" id="kpi-fan-pump-heaters">Fan: — • Pump: —</div>
+        <div class="kpi-sub" id="kpi-today-kwh">Today: —</div>
       </article>
     </section>
 
     <nav class="tabs" role="tablist" aria-label="Dashboard sections">
-      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview">Overview</button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy">Energy</button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling">Fouling ΔT</button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics">Diagnostics &amp; System</button>
+      <button type="button" class="tab-btn is-active" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview">Overview</button>
+      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy">Energy</button>
+      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling">Fouling ΔT</button>
+      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics">Diagnostics &amp; System</button>
     </nav>
 
     <!-- Tab 1: Overview -->
     <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="actuator-strip" id="actuator-strip" aria-label="Live actuator and heater states">
+        <span class="act-pill is-off" id="pill-comp"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Compressor: —</span></span>
+        <span class="act-pill is-off" id="pill-pump"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Pump CO: —</span></span>
+        <span class="act-pill is-off" id="pill-fan"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Outdoor Fan: —</span></span>
+        <span class="act-pill is-off" id="pill-d03"><span class="act-dot" aria-hidden="true"></span><span class="act-text">4-Way Valve (D03): —</span></span>
+        <span class="act-pill is-off" id="pill-d06"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Crankcase (D06): —</span></span>
+        <span class="act-pill is-off" id="pill-d05"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Chassis (D05): —</span></span>
+      </div>
+
+      <details class="tech-drawer" id="tech-drawer">
+        <summary>Technical readouts — refrigerant, superheat, EEV &amp; power breakdown</summary>
+        <dl class="tech-grid">
+          <div class="tech-item"><dt>Discharge Gas (B4)</dt><dd id="tech-b4">—</dd></div>
+          <div class="tech-item"><dt>Suction Gas (B5)</dt><dd id="tech-b5">—</dd></div>
+          <div class="tech-item"><dt>Discharge Pressure (B6)</dt><dd id="tech-b6">—</dd></div>
+          <div class="tech-item"><dt>Suction Pressure (B7)</dt><dd id="tech-b7">—</dd></div>
+          <div class="tech-item"><dt>Outdoor Coil (B9)</dt><dd id="tech-b9">—</dd></div>
+          <div class="tech-item"><dt>Evaporation Temp</dt><dd id="tech-evap">—</dd></div>
+          <div class="tech-item"><dt>Suction Superheat (FC03@211)</dt><dd id="tech-sh-suction">—</dd></div>
+          <div class="tech-item"><dt>Discharge Superheat (FC03@208)</dt><dd id="tech-sh-discharge">—</dd></div>
+          <div class="tech-item"><dt>Main EEV (FC03@207)</dt><dd id="tech-eev-main">—</dd></div>
+          <div class="tech-item"><dt>Secondary / EVI EEV (FC03@309)</dt><dd id="tech-eev-evi">—</dd></div>
+          <div class="tech-item"><dt>Unit Status (FC03@217)</dt><dd id="tech-unit-status">—</dd></div>
+          <div class="tech-item tech-item-wide"><dt>Power Breakdown</dt><dd id="tech-power-breakdown">—</dd></div>
+        </dl>
+      </details>
+
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>Hydraulics &amp; Temperatures</h2>
-            <p class="panel-note">B1–B3, B8–B9, ΔT (B2 − B1), and active-circulation DHW bleed (B8 − B2 &gt; 0.5 °C while pump ON)</p>
+            <h2>Temperatures (°C)</h2>
+            <p class="panel-note">B2, B1, B8, and B3 on a single °C axis • Bands: Heating (orange), Defrost (blue), Shutdown (gray), Standby (none)</p>
           </div>
           <div class="panel-tools">
             <span class="badge" id="telemetry-res-badge">raw</span>
@@ -122,9 +139,13 @@
                 <option value="1d">1d</option>
               </select>
             </label>
+            <label class="inline-check" title="Shade Heating (orange) and Defrost (blue); Standby stays unshaded">
+              <input type="checkbox" id="toggle-state-bands" checked>
+              <span>Heating / Defrost bands</span>
+            </label>
             <label class="inline-check">
               <input type="checkbox" id="toggle-refrigerant">
-              <span>Refrigerant &amp; B6/B7</span>
+              <span>B9 &amp; Refrigerant</span>
             </label>
           </div>
         </div>
@@ -134,8 +155,18 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>Electrical Power &amp; Modulation</h2>
-            <p class="panel-note">Stacked virtual component power (W) with compressor speed (rps) and candidate status overlay (raw)</p>
+            <h2>Hydraulic ΔT (K)</h2>
+            <p class="panel-note">Supply minus return (B2 − B1) with 0 K reference line and state bands; toggle B8 − B2 in legend</p>
+          </div>
+        </div>
+        <div class="chart-box chart-compact" id="chart-delta-t"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>Power &amp; Modulation</h2>
+            <p class="panel-note">Stacked virtual component power (W) with compressor speed (rps); FC03@217 hidden by default</p>
           </div>
           <div class="panel-tools">
             <span class="badge badge-candidate" id="candidate-overlay-badge">FC03@217 candidate</span>
@@ -143,27 +174,10 @@
         </div>
         <div class="chart-box" id="chart-power"></div>
       </div>
-
-      <div class="panel-card">
-        <div class="panel-header">
-          <div>
-            <h2>FC02 Discrete Inputs &amp; Relays</h2>
-            <p class="panel-note" id="relays-subtitle">Stepped 0/1 timelines on 6h/24h; per-bucket duty cycle (%) with any-active indicators on 7d+</p>
-          </div>
-          <div class="panel-tools">
-            <span class="badge" id="relays-mode-badge">stepped</span>
-            <label class="inline-check">
-              <input type="checkbox" id="toggle-hide-constant">
-              <span>Hide constant bits</span>
-            </label>
-          </div>
-        </div>
-        <div class="chart-box chart-relays" id="chart-relays"></div>
-      </div>
     </section>
 
     <!-- Tab 2: Energy -->
-    <section class="tab-panel is-hidden" id="panel-energy" role="tabpanel" aria-labelledby="tab-energy">
+    <section class="tab-panel" id="panel-energy" role="tabpanel" aria-labelledby="tab-energy" hidden>
       <div class="summary-row" id="energy-summary-row">
         <div class="mini-stat"><span class="mini-label">Total Energy</span><strong id="en-total">—</strong></div>
         <div class="mini-stat"><span class="mini-label">Compressor</span><strong id="en-comp">—</strong></div>
@@ -193,15 +207,47 @@
         </div>
         <div class="chart-box chart-tall" id="chart-energy"></div>
       </div>
+
+      <div class="energy-scatter-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <div>
+              <h2>Active Heating Power vs. Outdoor Temp</h2>
+              <p class="panel-note" id="active-power-note">Active heating buckets (15m/1h, defrost + 3 min soak excluded) • Color = Return B1 (°C)</p>
+            </div>
+            <div class="panel-tools">
+              <span class="badge" id="active-power-bucket-badge">15m</span>
+            </div>
+          </div>
+          <div class="chart-box chart-scatter" id="chart-active-power"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <div>
+              <h2>Daily Energy Signature (1d)</h2>
+              <p class="panel-note" id="daily-sig-note">Local-day kWh vs. clean daily avg B3</p>
+            </div>
+            <div class="panel-tools">
+              <div class="control-group control-group-sm" role="group" aria-label="Daily signature metric" id="daily-sig-metric-group">
+                <button type="button" class="btn-seg is-active" data-sig-metric="total">Total kWh</button>
+                <button type="button" class="btn-seg" data-sig-metric="comp">Compressor kWh</button>
+              </div>
+              <span class="badge is-hidden" id="daily-sig-status"></span>
+            </div>
+          </div>
+          <div class="chart-box chart-scatter" id="chart-daily-signature"></div>
+        </div>
+      </div>
     </section>
 
     <!-- Tab 3: Fouling ΔT -->
-    <section class="tab-panel is-hidden" id="panel-fouling" role="tabpanel" aria-labelledby="tab-fouling">
+    <section class="tab-panel" id="panel-fouling" role="tabpanel" aria-labelledby="tab-fouling" hidden>
       <div class="panel-card">
         <div class="panel-header">
           <div>
             <h2>Seasonal Plate Heat Exchanger Fouling Watchpoint (Daily Median ΔT)</h2>
-            <p class="panel-note">Steady-state heating filter (comp &gt; 0, V &gt; 0, pump &gt; 0, outdoor fan &gt; 0, B2 &gt; B1, B2 ≥ B8 − 0.5 °C) at constant Speed 3 flow, segmented by calibrated AC kW bands</p>
+            <p class="panel-note">Steady-state heating filter (comp &gt; 0, V &gt; 0, pump &gt; 0, outdoor fan &gt; 0, B2 &gt; B1, B2 ≥ B8 − 0.5 °C, excluding defrost + 3 min post-defrost soak tail) at constant Speed 3 flow, segmented by calibrated AC kW bands</p>
           </div>
           <div class="panel-tools">
             <label class="inline-select">
@@ -215,7 +261,7 @@
     </section>
 
     <!-- Tab 4: Diagnostics & System -->
-    <section class="tab-panel is-hidden" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics">
+    <section class="tab-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
       <div class="summary-row" id="diag-summary-row">
         <div class="mini-stat"><span class="mini-label">Fast OK Rate</span><strong id="diag-fast-ok">—</strong></div>
         <div class="mini-stat"><span class="mini-label">Fast p50 / p95 / Max</span><strong id="diag-fast-lat">—</strong></div>
@@ -235,6 +281,23 @@
           </div>
         </div>
         <div class="chart-box" id="chart-diagnostics"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>FC02 Discrete Inputs &amp; Relays</h2>
+            <p class="panel-note" id="relays-subtitle">Stepped 0/1 timelines on 6h/24h; per-bucket duty cycle (%) with any-active indicators on 7d+</p>
+          </div>
+          <div class="panel-tools">
+            <span class="badge" id="relays-mode-badge">stepped</span>
+            <label class="inline-check">
+              <input type="checkbox" id="toggle-hide-constant">
+              <span>Hide constant bits</span>
+            </label>
+          </div>
+        </div>
+        <div class="chart-box chart-relays" id="chart-relays"></div>
       </div>
 
       <div class="panel-card">

@@ -119,8 +119,12 @@ export class ApiClient {
     return this.get(slot, "/api/v1/telemetry", params);
   }
 
-  getEnergy(params = {}) {
-    return this.get("energy", "/api/v1/energy", params);
+  getEnergy(params = {}, slot = "energy") {
+    return this.get(slot, "/api/v1/energy", params);
+  }
+
+  getEnergyTemperatureProfile(params = {}, slot = "energy-profile") {
+    return this.get(slot, "/api/v1/energy/temperature-profile", params);
   }
 
   getFouling(params = {}) {

@@ -22,7 +22,7 @@ def test_compact_batch_plan_for_fw2325_register_map() -> None:
     # Must coalesce into 5 compact blocks without polling FC04 or bridging large holes.
     assert summary == [
         (FunctionCode.DISCRETE_INPUTS, 0, 11),
-        (FunctionCode.DISCRETE_INPUTS, 179, 180),
+        (FunctionCode.DISCRETE_INPUTS, 178, 183),
         (FunctionCode.HOLDING_REGISTERS, 182, 217),
         (FunctionCode.HOLDING_REGISTERS, 309, 309),
         (FunctionCode.HOLDING_REGISTERS, 325, 335),
@@ -35,7 +35,7 @@ def test_compact_batch_plan_for_fw2325_register_map() -> None:
     active_summary = [(b.fc, b.start, b.start + b.count - 1) for b in active_batches]
     assert active_summary == [
         (FunctionCode.DISCRETE_INPUTS, 0, 11),
-        (FunctionCode.DISCRETE_INPUTS, 179, 180),
+        (FunctionCode.DISCRETE_INPUTS, 178, 183),
         (FunctionCode.HOLDING_REGISTERS, 188, 217),
         (FunctionCode.HOLDING_REGISTERS, 309, 309),
         (FunctionCode.HOLDING_REGISTERS, 333, 335),
@@ -102,6 +102,6 @@ def test_reader_falls_back_cleanly_on_partial_replay_fixture(tmp_path: Path) -> 
     assert by_key["suction_superheat"].formatted == "0.7 K"
     assert by_key["pump_output_pct"].formatted == "100.0 %"
     assert by_key["compressor_actual_speed_rps"].formatted == "49.5 rps"
-    assert by_key["drive_temp_candidate"].formatted == "29.8 °C"
+    assert by_key["drive_temp_candidate"].formatted == "29.8 K"
     assert "rtc_year" in report.errors
     assert "unit_status_candidate" in report.errors

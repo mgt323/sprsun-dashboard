@@ -76,6 +76,11 @@ dashboard (`api` container on `sprsun_net`, port `8080`) with no external CDN re
   - `SPRSUN_API_PORT` (default `8080`)
   - `SPRSUN_API_DISPLAY_TIMEZONE` (default `Europe/Warsaw`, used for local-time `1d` buckets and UI formatting)
   - `SPRSUN_API_STATEMENT_TIMEOUT_MS` (default `15000`, separate from the poller's `5000 ms` timeout)
+- **Key Phase 3.1 dashboard & API capabilities:**
+  - Server-side operating-state classification (`heating`, `defrost`, `standby`, `shutdown`) and trailing 60-min OLS DHW slope (`°C/h`) on `GET /api/v1/live`, plus columnar `series.operating_state` on raw `GET /api/v1/telemetry`.
+  - Simplified Overview: 4 KPI cards (including local-day `Today kWh`), 6-pill live actuator strip, collapsible `<details>` technical drawer (`B4`–`B7`, `B9`, superheat, EEV steps), and 3 synchronized ECharts panels (`Temperatures °C` with toggleable **Heating / Defrost** bands + `Shutdown` shading, dedicated `Hydraulic ΔT (K)`, and `Power & Modulation`).
+  - `FC02` discrete inputs & relays timeline (`stepped` / `duty_cycle %`) relocated to the **Diagnostics & System** tab; `query_fouling_daily()` excludes defrost rows and the 3-minute post-defrost `B3` thermal-soak tail.
+  - Energy tab adds `GET /api/v1/energy/temperature-profile` driving side-by-side **Active Heating Power vs. Outdoor Temp** (`15m`/`1h` clean active-heating buckets colored by Return `B1`) and **Daily Energy Signature (1d)** (client-side `Total kWh | Compressor kWh` toggle, defrost-count coloring, and gated OLS fit at `≥5` complete days & `≥4.0 °C` spread).
 
 ## Retroactive Virtual Power Calibration
 
@@ -159,5 +164,6 @@ uv run pytest -m integration -v
 
 - **Phase 1:** Safe discovery, live diff, JSONL recording/replay, canonical `registers.yaml`.
 - **Phase 2:** Two-tier read-only `poller/`, `storage/` (TimescaleDB hypertables + migrations), `energy/` (virtual power model + gap-capped trapezoidal basis integration), Docker Compose stack.
-- **Phase 3 (this repo):** Read-only FastAPI query layer (`api/`, pooled `ReadOnlyStorageRepository`, local-time DST-safe daily rollups, season ΔT fouling watchpoint) and zero-build static dashboard with locally vendored Apache ECharts 5.6.0.
+- **Phase 3 (merged):** Read-only FastAPI query layer (`api/`, pooled `ReadOnlyStorageRepository`, local-time DST-safe daily rollups, season ΔT fouling watchpoint) and zero-build static dashboard with locally vendored Apache ECharts 5.6.0.
+- **Phase 3.1 (PR #4):** Operating-state classification & DHW trend, 3-minute post-defrost fouling exclusion, simplified Overview with toggleable Heating/Defrost bands and dedicated `ΔT (K)` chart, relocated `FC02` Diagnostics timeline, and `GET /api/v1/energy/temperature-profile` side-by-side Energy scatter charts.
 - **Phase 4:** Interactive calibration tuning, multivariate COP/fouling analytics, AI diagnostics & alerting.

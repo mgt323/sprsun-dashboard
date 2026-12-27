@@ -76,10 +76,17 @@ export function createTimeFormatter(tz) {
     month: "2-digit",
     day: "2-digit",
   });
+  const ymdFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
   return {
     short: (ms) => shortFmt.format(new Date(ms)),
     full: (ms) => fullFmt.format(new Date(ms)),
     day: (ms) => dayFmt.format(new Date(ms)),
+    ymd: (ms) => ymdFmt.format(new Date(ms)),
   };
 }
 
@@ -104,25 +111,87 @@ export function buildTimeSeriesData(tsMs, values, gapCapped = null) {
   return out;
 }
 
+function stateBandColors(dark) {
+  return {
+    heating: dark ? "rgba(249, 115, 22, 0.13)" : "rgba(249, 115, 22, 0.09)",
+    defrost: dark ? "rgba(59, 130, 246, 0.22)" : "rgba(59, 130, 246, 0.15)",
+    shutdown: "rgba(148, 163, 184, 0.16)",
+  };
+}
+
+const STATE_LABELS = {
+  heating: "Heating",
+  defrost: "Defrost",
+  standby: "Standby",
+  shutdown: "Shutdown",
+};
+
 /**
- * Extract active-circulation tank bleed values (B8 - B2 > 0.5 C while pump_output_pct > 0).
+ * Build ECharts `markArea` intervals from columnar `series.operating_state`.
+ * Always shades `shutdown` (neutral gray); when `showActiveStates` is true,
+ * also shades `heating` (warm orange) and `defrost` (cool blue). `standby`
+ * stays unshaded. Breaks runs on `gapCapped[i] === true` so outages are never bridged.
  */
-export function buildActiveBleedSeries(tsMs, dhwMinusOutlet, pumpPct, gapCapped = null) {
-  if (!Array.isArray(tsMs) || !Array.isArray(dhwMinusOutlet)) {
+export function buildOperatingStateMarkArea(
+  tsMs,
+  states,
+  gapCapped = null,
+  { showActiveStates = true, dark = false } = {}
+) {
+  if (!Array.isArray(tsMs) || !Array.isArray(states) || tsMs.length === 0) {
     return [];
   }
-  const out = [];
+  const colors = stateBandColors(dark);
+  const areas = [];
+  let activeState = null;
+  let runStartIdx = -1;
+
+  const isShaded = (raw) => {
+    if (raw === "shutdown") return raw;
+    if (showActiveStates && (raw === "heating" || raw === "defrost")) return raw;
+    return null;
+  };
+
+  const flush = (endIdx) => {
+    if (!activeState || runStartIdx < 0 || endIdx < runStartIdx) return;
+    const color = colors[activeState];
+    if (!color) return;
+    const startMs = tsMs[runStartIdx];
+    const hasNext =
+      endIdx + 1 < tsMs.length && !(gapCapped && gapCapped[endIdx + 1] === true);
+    const endMs = hasNext
+      ? endIdx === runStartIdx
+        ? Math.min(tsMs[endIdx] + 25_000, tsMs[endIdx + 1])
+        : tsMs[endIdx + 1]
+      : endIdx === runStartIdx
+        ? tsMs[endIdx] + 25_000
+        : tsMs[endIdx];
+    areas.push([
+      { xAxis: startMs, itemStyle: { color } },
+      { xAxis: endMs },
+    ]);
+  };
+
   for (let i = 0; i < tsMs.length; i += 1) {
-    const t = tsMs[i];
-    if (gapCapped && gapCapped[i] === true && i > 0) {
-      out.push([t - 1, null]);
+    const st = isShaded(states[i]);
+    const hasGap = Boolean(gapCapped && gapCapped[i] === true && i > 0);
+    if (hasGap && activeState !== null) {
+      flush(i - 1);
+      activeState = null;
+      runStartIdx = -1;
     }
-    const diff = dhwMinusOutlet[i];
-    const pump = Array.isArray(pumpPct) ? pumpPct[i] : null;
-    const isBleed = diff !== null && diff !== undefined && diff > 0.5 && pump !== null && pump > 0;
-    out.push([t, isBleed ? diff : null]);
+    if (st !== activeState) {
+      if (activeState !== null) {
+        flush(i - 1);
+      }
+      activeState = st;
+      runStartIdx = st !== null ? i : -1;
+    }
   }
-  return out;
+  if (activeState !== null) {
+    flush(tsMs.length - 1);
+  }
+  return areas;
 }
 
 function fmtNum(val, decimals = 1, unit = "") {
@@ -130,6 +199,49 @@ function fmtNum(val, decimals = 1, unit = "") {
     return "—";
   }
   return `${Number(val).toFixed(decimals)}${unit ? ` ${unit}` : ""}`;
+}
+
+export function computeLinearFit(points, { minPoints = 5, minSpread = 4.0 } = {}) {
+  if (!Array.isArray(points) || points.length < minPoints) {
+    return null;
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    sumX += x;
+    sumY += y;
+  }
+  if (maxX - minX < minSpread) {
+    return null;
+  }
+  const n = points.length;
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let numer = 0;
+  let denom = 0;
+  for (const [x, y] of points) {
+    const dx = x - meanX;
+    numer += dx * (y - meanY);
+    denom += dx * dx;
+  }
+  if (denom <= 0) {
+    return null;
+  }
+  const slope = numer / denom;
+  const intercept = meanY - slope * meanX;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (const [x, y] of points) {
+    const pred = slope * x + intercept;
+    ssRes += (y - pred) ** 2;
+    ssTot += (y - meanY) ** 2;
+  }
+  const r2 = ssTot > 0 ? Math.max(0, Math.min(1, 1 - ssRes / ssTot)) : 0;
+  return { slope, intercept, r2, minX, maxX };
 }
 
 function escapeHtml(str) {
@@ -184,8 +296,8 @@ export class DashboardCharts {
       overview &&
       !this._overviewConnected &&
       this.instances.temps &&
-      this.instances.power &&
-      this.instances.relays
+      this.instances.deltaT &&
+      this.instances.power
     ) {
       echarts.connect(OVERVIEW_GROUP);
       this._overviewConnected = true;
@@ -252,7 +364,7 @@ export class DashboardCharts {
   renderOverview(telemetry, metadata, options) {
     const {
       showRefrigerant = false,
-      hideConstantBits = false,
+      showStateBands = true,
       preserveZoom = false,
       tz = "UTC",
     } = options;
@@ -270,10 +382,28 @@ export class DashboardCharts {
       }
     }
 
+    const states =
+      telemetry.resolution === "raw" && Array.isArray(telemetry.series?.operating_state)
+        ? telemetry.series.operating_state
+        : null;
+    const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
+    const stateByTs = new Map();
+    if (states) {
+      for (let i = 0; i < tsMs.length; i += 1) {
+        stateByTs.set(tsMs[i], states[i]);
+      }
+    }
+    const markAreaData = states
+      ? buildOperatingStateMarkArea(tsMs, states, gc, {
+          showActiveStates: showStateBands,
+          dark: isDarkMode(),
+        })
+      : [];
+
     const dataZoom = this._buildOverviewDataZoom(preserveZoom);
     const tempsChart = this._ensure("temps", "chart-temps", { overview: true });
+    const deltaTChart = this._ensure("deltaT", "chart-delta-t", { overview: true });
     const powerChart = this._ensure("power", "chart-power", { overview: true });
-    const relaysChart = this._ensure("relays", "chart-relays", { overview: true });
 
     if (tempsChart) {
       this._renderTempsChart(tempsChart, telemetry, tsMs, metaBySeriesKey, {
@@ -281,6 +411,17 @@ export class DashboardCharts {
         dataZoom,
         fmt,
         theme,
+        markAreaData,
+        stateByTs,
+      });
+    }
+    if (deltaTChart) {
+      this._renderDeltaTChart(deltaTChart, telemetry, tsMs, {
+        dataZoom,
+        fmt,
+        theme,
+        markAreaData,
+        stateByTs,
       });
     }
     if (powerChart) {
@@ -290,30 +431,49 @@ export class DashboardCharts {
         theme,
       });
     }
-    if (relaysChart) {
-      this._renderRelaysChart(relaysChart, telemetry, tsMs, metadata, {
-        hideConstantBits,
-        dataZoom,
-        fmt,
-        theme,
-      });
-    }
+  }
+
+  renderRelays(telemetry, metadata, { hideConstantBits = false, tz = "UTC" } = {}) {
+    const relaysChart = this._ensure("relays", "chart-relays");
+    if (!relaysChart || !telemetry) return;
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const tsMs = (telemetry.ts || []).map((t) => Date.parse(t));
+    const independentZoom = [
+      { type: "inside", xAxisIndex: 0, filterMode: "none" },
+      { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, filterMode: "none" },
+    ];
+    this._renderRelaysChart(relaysChart, telemetry, tsMs, metadata, {
+      hideConstantBits,
+      dataZoom: independentZoom,
+      fmt,
+      theme,
+    });
   }
 
   _renderTempsChart(chart, telemetry, tsMs, metaBySeriesKey, ctx) {
-    const { showRefrigerant, dataZoom, fmt, theme } = ctx;
+    const { showRefrigerant, dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
     const s = telemetry.series;
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
+    const firstSeries = {
+      name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Outlet (B2)"),
+      type: "line",
+      showSymbol: false,
+      lineStyle: { width: 2 },
+      itemStyle: { color: PALETTE.outlet },
+      data: buildTimeSeriesData(tsMs, s.outlet_temp_c, gc),
+    };
+    if (markAreaData.length > 0) {
+      firstSeries.markArea = {
+        silent: true,
+        label: { show: false },
+        data: markAreaData,
+      };
+    }
+
     const series = [
-      {
-        name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Outlet (B2)"),
-        type: "line",
-        showSymbol: false,
-        lineStyle: { width: 2 },
-        itemStyle: { color: PALETTE.outlet },
-        data: buildTimeSeriesData(tsMs, s.outlet_temp_c, gc),
-      },
+      firstSeries,
       {
         name: labelForSeries(metaBySeriesKey, "inlet_temp_c", "Inlet (B1)"),
         type: "line",
@@ -338,46 +498,18 @@ export class DashboardCharts {
         itemStyle: { color: PALETTE.outdoor },
         data: buildTimeSeriesData(tsMs, s.outdoor_temp_c, gc),
       },
-      {
-        name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Coil (B9)"),
-        type: "line",
-        showSymbol: false,
-        lineStyle: { width: 1.3, type: "dashed" },
-        itemStyle: { color: PALETTE.coil },
-        data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
-      },
-      {
-        name: "ΔT (B2 − B1)",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 1.6 },
-        itemStyle: { color: PALETTE.deltaT },
-        data: buildTimeSeriesData(tsMs, s.delta_t_c, gc),
-      },
-      {
-        name: "B8 − B2",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 1.2, type: "dotted" },
-        itemStyle: { color: PALETTE.bleed },
-        data: buildTimeSeriesData(tsMs, s.dhw_minus_outlet_c, gc),
-      },
-      {
-        name: "DHW Bleed (Pump ON)",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 0 },
-        itemStyle: { color: PALETTE.bleed },
-        areaStyle: { color: "rgba(217, 119, 6, 0.28)" },
-        data: buildActiveBleedSeries(tsMs, s.dhw_minus_outlet_c, s.pump_output_pct, gc),
-      },
     ];
 
     if (showRefrigerant) {
       series.push(
+        {
+          name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Coil (B9)"),
+          type: "line",
+          showSymbol: false,
+          lineStyle: { width: 1.3, type: "dashed" },
+          itemStyle: { color: PALETTE.coil },
+          data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
+        },
         {
           name: labelForSeries(metaBySeriesKey, "discharge_gas_temp_c", "Discharge Gas (B4)"),
           type: "line",
@@ -401,72 +533,8 @@ export class DashboardCharts {
           lineStyle: { width: 1.2, type: "dashed" },
           itemStyle: { color: PALETTE.evap },
           data: buildTimeSeriesData(tsMs, s.evaporation_temp_c, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "suction_superheat_k", "Superheat (K)"),
-          type: "line",
-          yAxisIndex: 1,
-          showSymbol: false,
-          lineStyle: { width: 1.2 },
-          itemStyle: { color: PALETTE.superheat },
-          data: buildTimeSeriesData(tsMs, s.suction_superheat_k, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "discharge_pressure_bar", "Discharge P (B6)"),
-          type: "line",
-          yAxisIndex: 2,
-          showSymbol: false,
-          lineStyle: { width: 1.3 },
-          itemStyle: { color: PALETTE.dischP },
-          data: buildTimeSeriesData(tsMs, s.discharge_pressure_bar, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "suction_pressure_bar", "Suction P (B7)"),
-          type: "line",
-          yAxisIndex: 2,
-          showSymbol: false,
-          lineStyle: { width: 1.3 },
-          itemStyle: { color: PALETTE.suctP },
-          data: buildTimeSeriesData(tsMs, s.suction_pressure_bar, gc),
         }
       );
-      if (telemetry.resolution === "raw" && Array.isArray(s.drive_temp_candidate)) {
-        series.push({
-          name: labelForSeries(metaBySeriesKey, "drive_temp_candidate", "Drive Temp [?]"),
-          type: "line",
-          showSymbol: false,
-          lineStyle: { width: 1.2, type: "dotted" },
-          itemStyle: { color: "#ec4899" },
-          data: buildTimeSeriesData(tsMs, s.drive_temp_candidate, gc),
-        });
-      }
-    }
-
-    const yAxes = [
-      {
-        type: "value",
-        name: "°C",
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { lineStyle: { color: theme.gridLine } },
-      },
-      {
-        type: "value",
-        name: "ΔT / K",
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { show: false },
-      },
-    ];
-    if (showRefrigerant) {
-      yAxes.push({
-        type: "value",
-        name: "bar",
-        offset: 48,
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { show: false },
-      });
     }
 
     chart.setOption(
@@ -480,11 +548,13 @@ export class DashboardCharts {
           formatter: (params) => {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
-            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}</strong>`];
+            const opState = stateByTs.get(tMs);
+            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
-              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1)}</strong>`);
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "°C")}</strong>`);
             }
             return lines.join("<br>");
           },
@@ -496,8 +566,8 @@ export class DashboardCharts {
         },
         grid: {
           left: 48,
-          right: showRefrigerant ? 96 : 52,
-          top: 52,
+          right: 36,
+          top: 48,
           bottom: 44,
         },
         xAxis: {
@@ -505,9 +575,106 @@ export class DashboardCharts {
           axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
-        yAxis: yAxes,
+        yAxis: {
+          type: "value",
+          name: "°C",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
         dataZoom,
         series,
+      },
+      { notMerge: true }
+    );
+  }
+
+  _renderDeltaTChart(chart, telemetry, tsMs, ctx) {
+    const { dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
+    const s = telemetry.series;
+    const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
+
+    const dtSeries = {
+      name: "ΔT (B2 − B1)",
+      type: "line",
+      showSymbol: false,
+      lineStyle: { width: 1.8 },
+      itemStyle: { color: PALETTE.deltaT },
+      data: buildTimeSeriesData(tsMs, s.delta_t_c, gc),
+      markLine: {
+        silent: true,
+        symbol: "none",
+        lineStyle: { type: "dashed", color: theme.muted, width: 1 },
+        label: { show: false },
+        data: [{ yAxis: 0 }],
+      },
+    };
+    if (markAreaData.length > 0) {
+      dtSeries.markArea = {
+        silent: true,
+        label: { show: false },
+        data: markAreaData,
+      };
+    }
+
+    chart.setOption(
+      {
+        animation: false,
+        tooltip: {
+          trigger: "axis",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (params) => {
+            if (!Array.isArray(params) || params.length === 0) return "";
+            const tMs = params[0].value[0];
+            const opState = stateByTs.get(tMs);
+            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
+            for (const p of params) {
+              const v = Array.isArray(p.value) ? p.value[1] : p.value;
+              if (v === null || v === undefined) continue;
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "K")}</strong>`);
+            }
+            return lines.join("<br>");
+          },
+        },
+        legend: {
+          type: "scroll",
+          top: 0,
+          selected: { "B8 − B2": false },
+          textStyle: { color: theme.muted, fontSize: 11 },
+        },
+        grid: {
+          left: 48,
+          right: 36,
+          top: 40,
+          bottom: 44,
+        },
+        xAxis: {
+          type: "time",
+          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          splitLine: { show: false },
+        },
+        yAxis: {
+          type: "value",
+          name: "K",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        dataZoom,
+        series: [
+          dtSeries,
+          {
+            name: "B8 − B2",
+            type: "line",
+            showSymbol: false,
+            lineStyle: { width: 1.3, type: "dotted" },
+            itemStyle: { color: PALETTE.bleed },
+            data: buildTimeSeriesData(tsMs, s.dhw_minus_outlet_c, gc),
+          },
+        ],
       },
       { notMerge: true }
     );
@@ -580,9 +747,16 @@ export class DashboardCharts {
       },
     ];
 
+    const legendSelected = {};
     if (telemetry.resolution === "raw" && Array.isArray(s.unit_status_candidate)) {
+      const unitStatusName = labelForSeries(
+        metaBySeriesKey,
+        "unit_status_candidate",
+        "Unit Status [?]"
+      );
+      legendSelected[unitStatusName] = false;
       series.push({
-        name: labelForSeries(metaBySeriesKey, "unit_status_candidate", "Unit Status [?]"),
+        name: unitStatusName,
         type: "line",
         step: "end",
         yAxisIndex: 1,
@@ -629,6 +803,7 @@ export class DashboardCharts {
         legend: {
           type: "scroll",
           top: 0,
+          selected: legendSelected,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
         grid: { left: 54, right: 56, top: 52, bottom: 44 },
@@ -998,6 +1173,332 @@ export class DashboardCharts {
       },
       { notMerge: true }
     );
+  }
+
+  renderActivePowerVsOutdoor(profile, { tz = "UTC" } = {}) {
+    const chart = this._ensure("activePower", "chart-active-power");
+    if (!chart) return;
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const points = profile?.active_power || [];
+
+    if (points.length === 0) {
+      chart.setOption(
+        {
+          animation: false,
+          title: {
+            text: "No steady active-heating buckets in this time window.",
+            left: "center",
+            top: "middle",
+            textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+          },
+          xAxis: { type: "value", show: false },
+          yAxis: { type: "value", show: false },
+          series: [],
+        },
+        { notMerge: true }
+      );
+      return;
+    }
+
+    let minB1 = Infinity;
+    let maxB1 = -Infinity;
+    const data = points.map((p) => {
+      const b1 = p.avg_inlet_temp_c !== null && p.avg_inlet_temp_c !== undefined ? Number(p.avg_inlet_temp_c) : null;
+      if (b1 !== null) {
+        if (b1 < minB1) minB1 = b1;
+        if (b1 > maxB1) maxB1 = b1;
+      }
+      return {
+        value: [
+          Number(p.clean_outdoor_temp_c),
+          Number(p.avg_total_kw),
+          b1 !== null ? b1 : 25,
+        ],
+        meta: {
+          label: fmt.short(Date.parse(p.bucket_start)),
+          compKw: Number(p.avg_comp_kw),
+          b1,
+          rps: p.avg_comp_speed_rps,
+          sampleCount: p.sample_count,
+        },
+      };
+    });
+
+    if (!Number.isFinite(minB1) || !Number.isFinite(maxB1)) {
+      minB1 = 20;
+      maxB1 = 32;
+    } else if (maxB1 - minB1 < 2.0) {
+      const mid = (minB1 + maxB1) / 2;
+      minB1 = Math.floor(mid - 2);
+      maxB1 = Math.ceil(mid + 2);
+    } else {
+      minB1 = Math.floor(minB1);
+      maxB1 = Math.ceil(maxB1);
+    }
+
+    const modelLabel = (profile?.model || "vi").toUpperCase();
+    chart.setOption(
+      {
+        animation: false,
+        title: { show: false },
+        visualMap: {
+          type: "continuous",
+          dimension: 2,
+          min: minB1,
+          max: maxB1,
+          orient: "horizontal",
+          left: "center",
+          top: 0,
+          itemWidth: 10,
+          itemHeight: 110,
+          text: ["B1 °C warm", "cold"],
+          textStyle: { color: theme.muted, fontSize: 10 },
+          inRange: {
+            color: ["#2563eb", "#06b6d4", "#f59e0b", "#ef4444"],
+          },
+          calculable: false,
+        },
+        tooltip: {
+          trigger: "item",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (param) => {
+            if (!param || !param.data || !param.data.meta) return "";
+            const [b3, totalKw] = param.data.value;
+            const m = param.data.meta;
+            return [
+              `<strong>${escapeHtml(m.label)}</strong>`,
+              `Total Power: <strong>${fmtNum(totalKw, 2, "kW")}</strong> (${modelLabel})`,
+              `Compressor: <strong>${fmtNum(m.compKw, 2, "kW")}</strong>`,
+              `Clean B3: <strong>${fmtNum(b3, 1, "°C")}</strong> • Return B1: <strong>${fmtNum(m.b1, 1, "°C")}</strong>`,
+              `Comp Speed: <strong>${fmtNum(m.rps, 1, "rps")}</strong> • Samples: <strong>n=${m.sampleCount}</strong>`,
+            ].join("<br>");
+          },
+        },
+        grid: { left: 54, right: 24, top: 44, bottom: 48 },
+        xAxis: {
+          type: "value",
+          scale: true,
+          name: "Clean Outdoor B3 (°C)",
+          nameLocation: "middle",
+          nameGap: 28,
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        yAxis: {
+          type: "value",
+          min: 0,
+          name: "Active Power (kW)",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        series: [
+          {
+            name: "Active Heating",
+            type: "scatter",
+            symbolSize: 8,
+            itemStyle: { opacity: 0.85 },
+            data,
+          },
+        ],
+      },
+      { notMerge: true }
+    );
+  }
+
+  renderDailyEnergySignature(profile, { tz = "UTC", metric = "total" } = {}) {
+    const chart = this._ensure("dailySignature", "chart-daily-signature");
+    if (!chart) return { fit: null, completeCount: 0, spreadC: 0 };
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const days = (profile?.daily_signature || []).filter(
+      (d) => d.clean_outdoor_temp_c !== null && d.clean_outdoor_temp_c !== undefined
+    );
+
+    if (days.length === 0) {
+      chart.setOption(
+        {
+          animation: false,
+          title: {
+            text: "No daily energy & clean B3 records available yet.",
+            left: "center",
+            top: "middle",
+            textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+          },
+          xAxis: { type: "value", show: false },
+          yAxis: { type: "value", show: false },
+          series: [],
+        },
+        { notMerge: true }
+      );
+      return { fit: null, completeCount: 0, spreadC: 0 };
+    }
+
+    const useComp = metric === "comp";
+    const buckets = {
+      d0: [],
+      d12: [],
+      d35: [],
+      d6p: [],
+      partial: [],
+    };
+    const completePairs = [];
+    let minB3 = Infinity;
+    let maxB3 = -Infinity;
+
+    for (const d of days) {
+      const b3 = Number(d.clean_outdoor_temp_c);
+      const totalKwh = Number(d.total_kwh);
+      const compKwh = Number(d.comp_kwh);
+      const yVal = useComp ? compKwh : totalKwh;
+      const item = {
+        value: [b3, yVal],
+        meta: {
+          day: fmt.ymd(Date.parse(d.day_start)),
+          totalKwh,
+          compKwh,
+          runH: Number(d.comp_run_hours || 0),
+          defrostCount: Number(d.defrost_count || 0),
+          defrostMin: Number(d.defrost_minutes || 0),
+          covPct: Number(d.coverage_pct || 0),
+        },
+      };
+      if (d.is_complete) {
+        completePairs.push([b3, yVal]);
+        if (b3 < minB3) minB3 = b3;
+        if (b3 > maxB3) maxB3 = b3;
+        if (d.defrost_count === 0) {
+          buckets.d0.push(item);
+        } else if (d.defrost_count <= 2) {
+          buckets.d12.push(item);
+        } else if (d.defrost_count <= 5) {
+          buckets.d35.push(item);
+        } else {
+          buckets.d6p.push(item);
+        }
+      } else {
+        buckets.partial.push(item);
+      }
+    }
+
+    const completeCount = completePairs.length;
+    const spreadC = completeCount >= 2 ? maxB3 - minB3 : 0;
+    const fit = computeLinearFit(completePairs, { minPoints: 5, minSpread: 4.0 });
+
+    const series = [
+      {
+        name: "0 defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#2563eb", opacity: 0.9 },
+        data: buckets.d0,
+      },
+      {
+        name: "1–2 defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#06b6d4", opacity: 0.9 },
+        data: buckets.d12,
+      },
+      {
+        name: "3–5 defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#f59e0b", opacity: 0.9 },
+        data: buckets.d35,
+      },
+      {
+        name: "6+ defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#ef4444", opacity: 0.9 },
+        data: buckets.d6p,
+      },
+      {
+        name: "Partial (<80% cov)",
+        type: "scatter",
+        symbolSize: 8,
+        itemStyle: {
+          color: "transparent",
+          borderColor: PALETTE.standby,
+          borderWidth: 1.8,
+        },
+        data: buckets.partial,
+      },
+    ];
+
+    if (fit) {
+      series.push({
+        name: "Linear fit",
+        type: "line",
+        showSymbol: false,
+        silent: true,
+        lineStyle: { width: 1.8, type: "dashed", color: PALETTE.dischP },
+        itemStyle: { color: PALETTE.dischP },
+        data: [
+          [fit.minX, Math.max(0, fit.slope * fit.minX + fit.intercept)],
+          [fit.maxX, Math.max(0, fit.slope * fit.maxX + fit.intercept)],
+        ],
+      });
+    }
+
+    const modelLabel = (profile?.model || "vi").toUpperCase();
+    chart.setOption(
+      {
+        animation: false,
+        title: { show: false },
+        tooltip: {
+          trigger: "item",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (param) => {
+            if (!param || !param.data || !param.data.meta) return "";
+            const [b3] = param.data.value;
+            const m = param.data.meta;
+            return [
+              `<strong>${escapeHtml(m.day)}</strong> (${modelLabel})`,
+              `Total: <strong>${fmtNum(m.totalKwh, 2, "kWh")}</strong> • Comp: <strong>${fmtNum(m.compKwh, 2, "kWh")}</strong>`,
+              `Clean Avg B3: <strong>${fmtNum(b3, 1, "°C")}</strong>`,
+              `Comp Runtime: <strong>${fmtNum(m.runH, 2, "h")}</strong>`,
+              `Defrosts: <strong>${m.defrostCount}</strong> (${fmtNum(m.defrostMin, 1, "min")})`,
+              `Coverage: <strong>${fmtNum(m.covPct, 1, "%")}</strong>`,
+            ].join("<br>");
+          },
+        },
+        legend: {
+          type: "scroll",
+          top: 0,
+          textStyle: { color: theme.muted, fontSize: 10 },
+        },
+        grid: { left: 54, right: 24, top: 44, bottom: 48 },
+        xAxis: {
+          type: "value",
+          scale: true,
+          name: "Clean Daily Avg B3 (°C)",
+          nameLocation: "middle",
+          nameGap: 28,
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        yAxis: {
+          type: "value",
+          min: 0,
+          name: useComp ? "Comp kWh / 1d" : "Total kWh / 1d",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        series,
+      },
+      { notMerge: true }
+    );
+    return { fit, completeCount, spreadC };
   }
 
   renderFouling(fouling, { tz = "UTC" } = {}) {

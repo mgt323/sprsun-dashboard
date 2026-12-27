@@ -268,7 +268,7 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                 )
             )
 
-        # Defrost rows (both fan feedbacks = 0)
+        # Defrost rows (both fan feedbacks = 0): last defrost row at t + 10m + 50s
         for idx in range(3):
             ts_row = t + timedelta(minutes=10, seconds=25 * idx)
             spring_rows.append(
@@ -289,6 +289,53 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                     raw_fc02_178_186_mask=0,
                     valid_hours=25.0 / 3600.0,
                     poll_latency_ms=95.0,
+                )
+            )
+
+        last_defrost_ts = t + timedelta(minutes=10, seconds=50)
+        # Post-defrost soak rows (+60 s and +150 s after last defrost -> MUST be excluded)
+        for offset_s in (60, 150):
+            spring_rows.append(
+                TelemetryFastRow(
+                    ts=last_defrost_ts + timedelta(seconds=offset_s),
+                    inlet_temp_c=30.0,
+                    outlet_temp_c=39.0,
+                    outdoor_temp_c=38.0,
+                    hot_water_temp_c=34.0,
+                    comp_act_speed_rps=50.0,
+                    motor_power_kw=1.4,
+                    motor_voltage_v=150,
+                    motor_current_a=6.0,
+                    dc_fan1_feedback_rpm=0,
+                    dc_fan2_feedback_rpm=500,
+                    pump_output_pct=100.0,
+                    raw_fc02_0_14_mask=(1 << 8),
+                    raw_fc02_178_186_mask=0,
+                    valid_hours=25.0 / 3600.0,
+                    poll_latency_ms=90.0,
+                )
+            )
+
+        # Steady mid-band recovery rows (+240 s and +265 s after last defrost -> MUST be included)
+        for offset_s in (240, 265):
+            spring_rows.append(
+                TelemetryFastRow(
+                    ts=last_defrost_ts + timedelta(seconds=offset_s),
+                    inlet_temp_c=30.0,
+                    outlet_temp_c=35.0,
+                    outdoor_temp_c=1.0,
+                    hot_water_temp_c=34.0,
+                    comp_act_speed_rps=50.0,
+                    motor_power_kw=1.4,
+                    motor_voltage_v=150,
+                    motor_current_a=6.0,
+                    dc_fan1_feedback_rpm=0,
+                    dc_fan2_feedback_rpm=500,
+                    pump_output_pct=100.0,
+                    raw_fc02_0_14_mask=(1 << 8),
+                    raw_fc02_178_186_mask=0,
+                    valid_hours=25.0 / 3600.0,
+                    poll_latency_ms=90.0,
                 )
             )
 
@@ -433,7 +480,7 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                 assert bucketed[0].fc02_bits[179].duty_pct > 0.0
                 assert bucketed[0].fc02_bits[179].any_active is True
 
-                # (d) Fouling excludes defrost & tank-bleed rows and masks sub-min_samples bands
+                # (d) Fouling excludes defrost, 3-min post-defrost soak, & tank-bleed rows
                 cal = ro_repo.get_active_calibration()
                 api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
                 raw_bands = [
@@ -449,10 +496,18 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                     min_samples=10,
                 )
                 assert len(foul_days) == 1
-                assert foul_days[0].bands["mid"].sample_count == 12
+                assert foul_days[0].bands["mid"].sample_count == 14
                 assert foul_days[0].bands["mid"].median_delta_t_c == pytest.approx(5.0)
+                assert foul_days[0].avg_outdoor_temp_c == pytest.approx((14 * 1.0 + 2 * 2.0) / 16)
                 assert foul_days[0].bands["low"].sample_count == 2
                 assert foul_days[0].bands["low"].median_delta_t_c is None
+
+                # Verify bounded DHW trend sample fetch against TimescaleDB
+                dhw_samples = ro_repo.fetch_dhw_trend_samples(
+                    t + timedelta(minutes=10), window_minutes=60
+                )
+                assert len(dhw_samples) >= 12
+                assert all(s[1] == pytest.approx(34.0) for s in dhw_samples)
             finally:
                 pool.close()
 
@@ -463,18 +518,25 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
             with TestClient(web_app) as client:
                 assert client.get("/health").status_code == 200
                 assert client.get("/api/v1/metadata").status_code == 200
-                assert client.get("/api/v1/live").status_code == 200
-                assert (
-                    client.get(
-                        "/api/v1/telemetry",
-                        params={
-                            "start": spring_start.isoformat(),
-                            "end": spring_end.isoformat(),
-                            "resolution": "raw",
-                        },
-                    ).status_code
-                    == 200
+                live_resp = client.get("/api/v1/live")
+                assert live_resp.status_code == 200
+                assert live_resp.json()["operating_state"] in {
+                    "heating",
+                    "defrost",
+                    "standby",
+                    "shutdown",
+                }
+                tel_resp = client.get(
+                    "/api/v1/telemetry",
+                    params={
+                        "start": spring_start.isoformat(),
+                        "end": spring_end.isoformat(),
+                        "resolution": "raw",
+                    },
                 )
+                assert tel_resp.status_code == 200
+                tel_body = tel_resp.json()
+                assert len(tel_body["series"]["operating_state"]) == len(tel_body["ts"])
                 assert (
                     client.get(
                         "/api/v1/energy",
@@ -522,5 +584,211 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                 conn.execute(
                     "DELETE FROM config_snapshots WHERE ts >= %s AND ts < %s",
                     (spring_start, fall_end),
+                )
+                conn.commit()
+
+
+def test_energy_temperature_profile_clean_b3_and_defrost_episodes() -> None:
+    dsn = _require_test_dsn()
+    warsaw = ZoneInfo("Europe/Warsaw")
+    day_local = datetime(2099, 6, 1, 0, 0, 0, tzinfo=warsaw)
+    day_start = day_local.astimezone(UTC)
+    day_end = (day_local + timedelta(days=1)).astimezone(UTC)
+
+    rows: list[TelemetryFastRow] = []
+    # Nighttime shutdown rows (B3 = 2.0 C -> MUST be included in daily clean B3)
+    for idx in range(4):
+        rows.append(
+            TelemetryFastRow(
+                ts=day_start + timedelta(hours=2, seconds=25 * idx),
+                inlet_temp_c=24.0,
+                outlet_temp_c=24.0,
+                outdoor_temp_c=2.0,
+                comp_act_speed_rps=0.0,
+                motor_voltage_v=0,
+                dc_fan2_feedback_rpm=0,
+                pump_output_pct=0.0,
+                raw_fc02_0_14_mask=(1 << 10),
+                interval_s=25.0,
+                valid_hours=25.0 / 3600.0,
+                poll_latency_ms=80.0,
+            )
+        )
+
+    # Steady heating rows inside one 15m bucket (B3 = 4.0 C -> included in both charts)
+    heat_base = day_start + timedelta(hours=8)
+    for idx in range(6):
+        rows.append(
+            TelemetryFastRow(
+                ts=heat_base + timedelta(seconds=25 * idx),
+                inlet_temp_c=30.0,
+                outlet_temp_c=35.0,
+                outdoor_temp_c=4.0,
+                comp_act_speed_rps=50.0,
+                motor_power_kw=1.4,
+                motor_voltage_v=150,
+                motor_current_a=6.0,
+                dc_fan2_feedback_rpm=500,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 8),
+                interval_s=25.0,
+                valid_hours=25.0 / 3600.0,
+                compressor_run_hours=25.0 / 3600.0,
+                motor_kwh_raw=1.4 * (25.0 / 3600.0),
+                motor_vi_kvah=1.55 * (25.0 / 3600.0),
+                pump_on_hours=25.0 / 3600.0,
+                pump_cubic_hours=25.0 / 3600.0,
+                poll_latency_ms=80.0,
+            )
+        )
+
+    # Defrost episode #1 (2 rows at +10m, B3 = 40.0 C -> excluded from clean B3)
+    d1_base = heat_base + timedelta(minutes=10)
+    for idx in range(2):
+        rows.append(
+            TelemetryFastRow(
+                ts=d1_base + timedelta(seconds=25 * idx),
+                inlet_temp_c=25.0,
+                outlet_temp_c=34.0,
+                outdoor_temp_c=40.0,
+                comp_act_speed_rps=55.0,
+                motor_power_kw=1.4,
+                motor_voltage_v=150,
+                motor_current_a=6.0,
+                dc_fan2_feedback_rpm=0,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 7) | (1 << 8),
+                interval_s=25.0,
+                valid_hours=25.0 / 3600.0,
+                compressor_run_hours=25.0 / 3600.0,
+                poll_latency_ms=85.0,
+            )
+        )
+
+    # Post-defrost soak tail (+120 s after d1 last row, B3 = 38.0 C -> excluded from clean B3)
+    rows.append(
+        TelemetryFastRow(
+            ts=d1_base + timedelta(seconds=25 + 120),
+            inlet_temp_c=29.0,
+            outlet_temp_c=35.0,
+            outdoor_temp_c=38.0,
+            comp_act_speed_rps=50.0,
+            motor_power_kw=1.4,
+            motor_voltage_v=150,
+            motor_current_a=6.0,
+            dc_fan2_feedback_rpm=500,
+            pump_output_pct=100.0,
+            raw_fc02_0_14_mask=(1 << 8),
+            interval_s=25.0,
+            valid_hours=25.0 / 3600.0,
+            compressor_run_hours=25.0 / 3600.0,
+            poll_latency_ms=85.0,
+        )
+    )
+
+    # Defrost episode #2 (> 10 min after episode #1, B3 = 40.0 C -> excluded from clean B3)
+    d2_base = d1_base + timedelta(minutes=20)
+    for idx in range(2):
+        rows.append(
+            TelemetryFastRow(
+                ts=d2_base + timedelta(seconds=25 * idx),
+                inlet_temp_c=25.0,
+                outlet_temp_c=34.0,
+                outdoor_temp_c=40.0,
+                comp_act_speed_rps=55.0,
+                motor_power_kw=1.4,
+                motor_voltage_v=150,
+                motor_current_a=6.0,
+                dc_fan2_feedback_rpm=0,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 7) | (1 << 8),
+                interval_s=25.0,
+                valid_hours=25.0 / 3600.0,
+                compressor_run_hours=25.0 / 3600.0,
+                poll_latency_ms=85.0,
+            )
+        )
+
+    # Clean post-soak row (+240 s after d2 last row, B3 = 4.0 C -> included in clean B3)
+    rows.append(
+        TelemetryFastRow(
+            ts=d2_base + timedelta(seconds=25 + 240),
+            inlet_temp_c=30.0,
+            outlet_temp_c=35.0,
+            outdoor_temp_c=4.0,
+            comp_act_speed_rps=50.0,
+            motor_power_kw=1.4,
+            motor_voltage_v=150,
+            motor_current_a=6.0,
+            dc_fan2_feedback_rpm=500,
+            pump_output_pct=100.0,
+            raw_fc02_0_14_mask=(1 << 8),
+            interval_s=25.0,
+            valid_hours=25.0 / 3600.0,
+            compressor_run_hours=25.0 / 3600.0,
+            poll_latency_ms=85.0,
+        )
+    )
+
+    with StorageRepository(dsn) as write_repo:
+        write_repo.migrate()
+        try:
+            write_repo.persist_batch(rows, [], [])
+            pool = psycopg_pool.ConnectionPool(
+                conninfo=dsn,
+                min_size=1,
+                max_size=2,
+                timeout=2.5,
+                open=True,
+                kwargs={
+                    "autocommit": True,
+                    "options": "-c default_transaction_read_only=on -c statement_timeout=15000",
+                },
+            )
+            try:
+                ro_repo = ReadOnlyStorageRepository(pool)
+                profile = ro_repo.query_energy_temperature_profile(
+                    day_start, day_end, model="vi", tz="Europe/Warsaw"
+                )
+                assert profile.bucket_size == "15m"
+                assert len(profile.active_power) == 1
+                assert profile.active_power[0].clean_outdoor_temp_c == pytest.approx(4.0)
+                assert profile.active_power[0].avg_inlet_temp_c == pytest.approx(30.0)
+                assert profile.active_power[0].avg_total_kw > 0.0
+                assert profile.active_power[0].avg_comp_kw > 0.0
+
+                assert len(profile.daily_signature) == 1
+                day = profile.daily_signature[0]
+                # 4 night (2.0 C) + 6 heat (4.0 C) + 1 post-soak (4.0 C) = 11 clean rows
+                expected_clean_b3 = (4 * 2.0 + 7 * 4.0) / 11
+                assert day.clean_outdoor_temp_c == pytest.approx(expected_clean_b3, abs=0.01)
+                assert day.defrost_count == 2
+                # 4 defrost rows * 25 s / 60 = 1.667 min -> rounded to 1.7
+                assert day.defrost_minutes == pytest.approx(1.7, abs=0.1)
+            finally:
+                pool.close()
+
+            db_cfg = DatabaseConfig(_env_file=None, url=dsn)  # type: ignore[call-arg]
+            api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+            web_app = create_app(api_cfg=api_cfg, db_cfg=db_cfg)
+            with TestClient(web_app) as client:
+                resp = client.get(
+                    "/api/v1/energy/temperature-profile",
+                    params={
+                        "start": day_start.isoformat(),
+                        "end": day_end.isoformat(),
+                        "model": "vi",
+                        "tz": "Europe/Warsaw",
+                    },
+                )
+                assert resp.status_code == 200
+                body = resp.json()
+                assert len(body["active_power"]) == 1
+                assert len(body["daily_signature"]) == 1
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "DELETE FROM telemetry_fast WHERE ts >= %s AND ts < %s",
+                    (day_start, day_end),
                 )
                 conn.commit()
