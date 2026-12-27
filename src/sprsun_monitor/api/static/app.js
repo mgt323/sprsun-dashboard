@@ -9,6 +9,7 @@
 
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
+import { createSchematic } from "/static/schematic.js";
 import {
   PLURALS,
   applyDomTranslations,
@@ -83,6 +84,7 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const renderSchematic = createSchematic($("circuit"));
 
 function showBanner(message, { isError = false } = {}) {
   const el = $("error-banner");
@@ -211,6 +213,7 @@ function renderTodayEnergy() {
 
 function renderLiveKpis(live) {
   state.liveCache = live;
+  renderSchematic(live, state.paused);
   const statePill = $("operating-state-pill");
   const pill = $("status-pill");
   const dhwCard = $("kpi-dhw");
@@ -612,6 +615,7 @@ async function pollLiveAndTail() {
       renderLiveKpis(live);
     }
   } catch (err) {
+    if (state.liveCache) renderLiveKpis({ ...state.liveCache, is_stale: true });
     if (err instanceof ApiError) {
       showBanner(
         t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
@@ -1232,6 +1236,7 @@ function bindEvents() {
   $("pause-btn")?.addEventListener("click", () => {
     state.paused = !state.paused;
     updatePauseButton();
+    renderSchematic(state.liveCache, true);
     if (!state.paused) {
       pollLiveAndTail();
     }
@@ -1362,6 +1367,7 @@ function bindEvents() {
 
 async function bootstrap() {
   setLanguage(getLang(), { rerender: false });
+  renderSchematic(null, false);
   bindEvents();
 
   let calWarning = null;

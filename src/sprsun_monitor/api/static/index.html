@@ -116,6 +116,107 @@
 
     <!-- Tab 1: Overview -->
     <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="live-grid">
+        <article class="panel-card circuit" id="circuit">
+          <div class="circuit-heading">
+            <h2 data-i18n="loop.title">Obieg grzewczy</h2>
+            <span id="heat-direction"></span>
+          </div>
+          <svg id="plant" role="img" aria-labelledby="plant-title plant-desc" viewBox="0 0 820 334">
+            <title id="plant-title" data-i18n="loop.title">Obieg grzewczy</title>
+            <desc id="plant-desc" data-i18n="loop.description"></desc>
+            <defs>
+              <linearGradient id="casing" x2="0" y2="1">
+                <stop stop-color="var(--surface-alt)"/><stop offset="1" stop-color="var(--bg)"/>
+              </linearGradient>
+              <linearGradient id="vessel" x2="0" y2="1">
+                <stop stop-color="var(--hot)" stop-opacity=".28"/>
+                <stop offset="1" stop-color="var(--cold)" stop-opacity=".18"/>
+              </linearGradient>
+              <pattern id="fins" width="5" height="5" patternUnits="userSpaceOnUse">
+                <path d="M0 2h5" stroke="var(--text-muted)" opacity=".35"/>
+              </pattern>
+              <path id="blade" d="M0 0Q-20-21-5-43Q2-51 20-41Q30-35 22-29Q9-21 5 0Z"/>
+              <path id="arrow" d="M-5-6 2 0-5 6" fill="none" stroke="currentColor" stroke-width="3"/>
+              <path id="feed"/>
+              <path id="distribution"/>
+              <path id="return"/>
+            </defs>
+            <g class="pipe">
+              <use href="#feed"/><use href="#distribution"/><use class="return" href="#return"/>
+              <g class="pulse">
+                <use href="#feed"/><use href="#distribution"/><use class="return" href="#return"/>
+              </g>
+            </g>
+            <g id="glycol-arrows">
+              <use href="#arrow" id="feed-arrow"/><use href="#arrow" id="house-arrow"/>
+              <use href="#arrow" id="return-arrow" class="return"/>
+            </g>
+            <g id="unit">
+              <text x="90" y="-43" class="equipment">Sprsun · R32 · 3~</text>
+              <text x="90" y="-19" id="unit-air"></text>
+              <rect class="shell" width="180" height="128" rx="10"/>
+              <path d="M14 130h24m104 0h24" stroke="var(--text-muted)" stroke-width="5"/>
+              <rect x="128" y="10" width="42" height="50" rx="3" fill="url(#fins)"/>
+              <g transform="translate(64 64)">
+                <circle r="54" fill="var(--bg)" stroke="var(--text-muted)"/>
+                <g id="fan">
+                  <use href="#blade"/><use href="#blade" transform="rotate(72)"/>
+                  <use href="#blade" transform="rotate(144)"/><use href="#blade" transform="rotate(216)"/>
+                  <use href="#blade" transform="rotate(288)"/>
+                </g>
+                <circle r="10" class="shell"/>
+                <circle r="4" fill="var(--accent)"/>
+              </g>
+              <text id="valve" x="149" y="83">D03</text>
+              <text id="crank" x="149" y="103">D06</text>
+              <text id="crank-load" x="149" y="119"></text>
+              <text x="90" y="155" id="fan-speed"></text>
+            </g>
+            <text id="supply" class="reading"></text>
+            <text id="inlet" class="reading"></text>
+            <g id="circulator">
+              <circle r="21" class="shell"/>
+              <path d="M-8-11 12 0-8 11Z" fill="currentColor"/>
+              <text y="44" data-i18n="loop.pump">Pompa · III</text>
+              <text y="64" class="reading" id="pump-load"></text>
+            </g>
+            <g id="tank">
+              <text x="64" y="-33" class="equipment" data-i18n="loop.tank">CWU · 300 l</text>
+              <text x="64" y="-10" id="tank-temp" class="reading"></text>
+              <rect width="128" height="208" rx="38" class="shell"/>
+              <rect x="6" y="6" width="116" height="196" rx="33" fill="url(#vessel)"/>
+              <path class="pipe" id="upper-coil" d="M0 64h91a10 10 0 0 1 0 20H37a10 10 0 0 0 0 20h91"/>
+              <use href="#upper-coil" class="pulse"/>
+              <path d="M-48 156h137a9 9 0 0 1 0 18H-48" class="collector"/>
+              <g transform="translate(-84 144)">
+                <path d="M0 0h42l-9 40H-9ZM-3 13h42M-6 27h42M14 0 5 40M28 0l-9 40" class="collector"/>
+              </g>
+              <text x="-72" y="203" data-i18n="loop.solar">Promieniowanie</text>
+              <text x="-72" y="222" id="irradiance"></text>
+              <path d="M128 128H97l-5-6-8 12-8-12-8 12-5-6H52" fill="none" stroke="var(--text-muted)" stroke-width="2"/>
+              <text x="64" y="31" data-i18n="loop.heater">Grzałka · 2 kW</text>
+              <text x="64" y="229" data-i18n="loop.schedule">Plan 19:50–21:00</text>
+            </g>
+            <g id="home">
+              <path class="shell" d="M0 0 80-52 160 0V136Q160 144 152 144H8Q0 144 0 136Z"/>
+              <path d="M-9 4 80-56 169 4" stroke="var(--text-muted)" stroke-width="3" fill="none"/>
+              <text x="80" y="-9" class="equipment" data-i18n="loop.house">Dom · CO</text>
+              <rect x="24" y="17" width="112" height="53" rx="6" fill="var(--surface-alt)" stroke="var(--text-muted)"/>
+              <path d="M36 26v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35" class="radiator"/>
+              <path d="M23 92h108a6 6 0 0 1 0 12H29a6 6 0 0 0 0 12h108" class="floor"/>
+              <text x="80" y="170" data-i18n="loop.emitters">Grzejniki + podłogówka</text>
+            </g>
+          </svg>
+          <div class="loop-key" data-i18n="loop.key">Strzałki: kierunek glikolu · Impulsy: przepływ ciepła</div>
+          <dl class="unit-readings">
+            <div><dt data-i18n="loop.compressor">Sprężarka</dt><dd id="rpm-comp">—</dd></div>
+            <div><dt data-i18n="loop.electrical">Pobór mocy</dt><dd id="watts">—</dd></div>
+            <div><dt data-i18n="loop.thermal">Ciepło · szac.</dt><dd id="heat-kw">—</dd></div>
+            <div><dt data-i18n="loop.cop">COP · szac.</dt><dd id="unit-cop">—</dd></div>
+          </dl>
+        </article>
+      </div>
       <div class="actuator-strip" id="actuator-strip" data-i18n-aria-label="actuators.aria" aria-label="Stany urządzeń wykonawczych i grzałek">
         <span class="act-pill is-off" id="pill-comp"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Sprężarka: —</span></span>
         <span class="act-pill is-off" id="pill-pump"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Pompa CO: —</span></span>
