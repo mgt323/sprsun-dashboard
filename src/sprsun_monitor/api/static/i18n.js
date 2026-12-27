@@ -580,6 +580,9 @@ const MESSAGES = {
     "loop.standby": "Cyrkulacja · bez sprężarki",
     "loop.stopped": "Brak przepływu",
     "loop.frozen": "Podgląd wstrzymany",
+    "loop.loading": "Oczekiwanie na dane…",
+    "loop.noData": "Brak telemetrii",
+    "loop.stale": "Dane nieaktualne",
     "brand.subtitleLoading": "Ładowanie metadanych…",
     "brand.subtitleFmt": "{controller} • FW {fw} • Lokalny panel tylko do odczytu",
     "status.stateTitle": "Bieżący stan pracy pompy ciepła",
@@ -831,7 +834,6 @@ const MESSAGES = {
     "banner.metaFailed": "Nie udało się pobrać /api/v1/metadata — etykiety mogą być niepełne.",
     "banner.calFallback":
       "Kalibracja mocy niedostępna (baza startuje lub jest nieosiągalna); używam modelu VI.",
-    "banner.liveUnavailable": "Telemetria na żywo niedostępna ({status}): {detail}",
     "banner.network": "sieć",
   },
   en: {
@@ -883,6 +885,9 @@ const MESSAGES = {
     "loop.standby": "Circulating · compressor off",
     "loop.stopped": "No circulation",
     "loop.frozen": "Preview paused",
+    "loop.loading": "Waiting for data…",
+    "loop.noData": "No telemetry",
+    "loop.stale": "Data is out of date",
     "brand.subtitleLoading": "Loading metadata…",
     "brand.subtitleFmt": "{controller} • FW {fw} • Read-Only Local Dashboard",
     "status.stateTitle": "Current heat pump operating state",
@@ -1136,7 +1141,6 @@ const MESSAGES = {
     "banner.metaFailed": "Failed to load /api/v1/metadata — dashboard labels may be incomplete.",
     "banner.calFallback":
       "Active power calibration unavailable (DB starting or unreachable); defaulting to VI model.",
-    "banner.liveUnavailable": "Live telemetry unavailable ({status}): {detail}",
     "banner.network": "network",
   },
 };

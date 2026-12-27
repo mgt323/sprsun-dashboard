@@ -33,9 +33,9 @@ export function renderEfficiency(cop, estimation, todayScop) {
   }));
 }
 
-export function renderWeather(weather, b3, model) {
+export function renderWeather(weather, b3, { model, loading = false } = {}) {
   const status = document.getElementById("weather-status");
-  status.hidden = Boolean(weather && !weather.is_stale);
+  status.hidden = loading || Boolean(weather && !weather.is_stale);
   status.textContent = status.hidden ? "" : t(weather ? "wx.stale" : "wx.missing");
   set("weather-source", weather?.model ?? model ?? "");
   set("weather-air", formatUnit(weather?.temperature_2m, 1, "°C"));

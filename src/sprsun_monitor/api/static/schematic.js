@@ -50,7 +50,9 @@ export function createSchematic(root) {
     const temps = sample?.temperatures;
     const actuators = sample?.actuators;
     const mode = sample?.operating_state;
-    const frozen = !mode || sample.is_stale || paused;
+    // Why the picture is not live, if it is not. `null` means animate the sample.
+    const hold = paused ? "frozen" : !live ? "loading" : !mode ? "noData" : sample.is_stale ? "stale" : null;
+    const frozen = hold !== null;
     const pump = actuators?.pump_output_pct;
     const running = pump > 0 && mode !== "shutdown";
     const bleed = !frozen && running && mode === "standby" && temps?.dhw_minus_outlet_c > 0;
@@ -66,7 +68,7 @@ export function createSchematic(root) {
     byId("crank").classList.toggle("active", heater);
     set("crank-load", heater ? "40 W" : "");
 
-    const direction = frozen || pump == null ? "frozen" : !running ? "stopped" : bleed ? "bleed" : mode;
+    const direction = hold ?? (pump == null ? "noData" : !running ? "stopped" : bleed ? "bleed" : mode);
     set("heat-direction", t(`loop.${direction}`));
     const celsius = value => formatUnit(value, 1, "°C");
     set("unit-air", `B3 ${celsius(temps?.outdoor_temp_c)} · B9 ${celsius(temps?.coil_temp_c)}`);

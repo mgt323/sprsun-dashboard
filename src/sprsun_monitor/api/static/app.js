@@ -225,7 +225,10 @@ function renderLiveKpis(live) {
   renderSchematic(live, state.paused);
   renderCopWidget();
   // Open-Meteo may still be fresh when the controller has no telemetry.
-  renderWeather(live?.weather, live?.has_data ? live.temperatures?.outdoor_temp_c : null, state.metadata?.weather?.model);
+  renderWeather(live?.weather, live?.has_data ? live.temperatures?.outdoor_temp_c : null, {
+    model: state.metadata?.weather?.model,
+    loading: !live,
+  });
   const statePill = $("operating-state-pill");
   const pill = $("status-pill");
   const dhwCard = $("kpi-dhw");
@@ -242,8 +245,9 @@ function renderLiveKpis(live) {
       statePill.className = "pill pill-state-offline";
     }
     if (pill) {
-      pill.textContent = t("status.noTelemetry");
-      pill.className = "pill pill-warn";
+      // `null` means no response yet; a response without data is a real gap.
+      pill.textContent = t(live ? "status.noTelemetry" : "status.connecting");
+      pill.className = `pill ${live ? "pill-warn" : "pill-muted"}`;
     }
     $("kpi-b2-b1").textContent = "—";
     $("kpi-delta-t").textContent = "ΔT: —";
@@ -629,22 +633,36 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
   });
 }
 
-async function pollLiveAndTail() {
+async function refreshLive() {
   // Always pass selected model on /api/v1/live
   try {
     const live = await api.getLive({ model: state.model });
-    if (live) {
-      renderLiveKpis(live);
-    }
+    if (live) renderLiveKpis(live);
   } catch (err) {
-    if (state.liveCache) renderLiveKpis({ ...state.liveCache, is_stale: true });
-    if (err instanceof ApiError) {
-      showBanner(
-        t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
-        { isError: true }
-      );
-    }
+    if (!(err instanceof ApiError)) throw err;
+    renderLiveKpis(state.liveCache ? { ...state.liveCache, is_stale: true } : { has_data: false });
+    showBanner(
+      t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
+      { isError: true }
+    );
   }
+}
+
+// Temperatures and actuators do not depend on the compressor power model.
+function withoutModelValues(live) {
+  if (!live?.has_data) return live;
+  const power = live.power_w && {
+    ...live.power_w,
+    total_w_vi: null,
+    total_w_direct: null,
+    comp_w_vi: null,
+    comp_w_direct: null,
+  };
+  return { ...live, power_w: power, cop: null, selected_model: state.model };
+}
+
+async function pollLiveAndTail() {
+  await refreshLive();
 
   if (
     !state.paused &&
@@ -1170,18 +1188,13 @@ function setModel(model) {
   state.model = model;
   state.todayScop = null;
   state.todayEnergyKwh = undefined;
-  renderLiveKpis(null);
+  renderLiveKpis(withoutModelValues(state.liveCache));
   renderTodayEnergy();
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.model === model);
   });
   // Refresh live KPIs + Today kWh + active tab so VI/Direct never mix
-  api
-    .getLive({ model: state.model })
-    .then((live) => {
-      if (live) renderLiveKpis(live);
-    })
-    .catch(() => {});
+  refreshLive();
   fetchTodayEnergy();
   loadActiveTab({ resetZoom: false });
 }
@@ -1269,12 +1282,7 @@ function bindEvents() {
   });
 
   $("refresh-btn")?.addEventListener("click", () => {
-    api
-      .getLive({ model: state.model })
-      .then((live) => {
-        if (live) renderLiveKpis(live);
-      })
-      .catch(() => {});
+    refreshLive();
     fetchTodayEnergy();
     loadActiveTab({ resetZoom: false });
   });
@@ -1430,17 +1438,7 @@ async function bootstrap() {
   }
 
   renderCopWidget();
-  try {
-    const live = await api.getLive({ model: state.model });
-    if (live) renderLiveKpis(live);
-  } catch (err) {
-    if (err instanceof ApiError) {
-      showBanner(
-        t("banner.liveUnavailable", { status: statusLabel(err), detail: err.detail }),
-        { isError: true }
-      );
-    }
-  }
+  await refreshLive();
 
   fetchTodayEnergy();
   await loadActiveTab({ resetZoom: true });
