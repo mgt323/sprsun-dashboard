@@ -1,13 +1,32 @@
 /**
- * Phase 3 Sprsun Dashboard state controller.
+ * Phase 3/3.2 Sprsun Dashboard state controller.
  * - Metadata-first bootstrap (/api/v1/metadata + /api/v1/calibration)
  * - 25 s incremental tail polling on 6h/24h raw presets with deduplication & fallback
  * - Active-circulation DHW tank-bleed highlight (B8 - B2 > 0.5 C && pump_output_pct > 0)
+ * - Live PL/EN switching without refetching cached data
  * - AbortController cancellation on tab/preset/model switches
  */
 
 import { ApiClient, ApiError } from "/static/api.js";
-import { DashboardCharts, createTimeFormatter } from "/static/charts.js";
+import { DashboardCharts } from "/static/charts.js";
+import {
+  PLURALS,
+  applyDomTranslations,
+  createLocaleTimeFormatter,
+  formatAge,
+  formatAxisNumber,
+  formatNumber,
+  formatSignedNumber,
+  formatUnit,
+  formatYmd,
+  getLang,
+  pluralize,
+  setLang,
+  t,
+  translateOperatingState,
+  translateRegisterLabel,
+  translateSnapshotReason,
+} from "/static/i18n.js";
 
 const PRESET_MS = {
   "6h": 6 * 3600 * 1000,
@@ -22,12 +41,7 @@ const TAIL_RESYNC_GAP_MS = 10 * 60 * 1000;
 const TODAY_ENERGY_REFRESH_MS = 5 * 60 * 1000;
 const RAW_MAX_SPAN_MS = 48 * 3600 * 1000;
 
-const OPERATING_STATE_LABELS = {
-  heating: "Heating",
-  defrost: "Defrost",
-  standby: "Standby",
-  shutdown: "Shutdown",
-};
+const KNOWN_OPERATING_STATES = new Set(["heating", "defrost", "standby", "shutdown"]);
 
 const api = new ApiClient();
 const charts = new DashboardCharts();
@@ -45,15 +59,21 @@ const state = {
   telemetryRes: "auto",
   energyBucket: "auto",
   dailySigMetric: "total",
-  energyProfileCache: null,
   foulingMinSamples: 10,
   snapshotReason: "",
   showRefrigerant: false,
   showStateBands: true,
   hideConstantBits: false,
   paused: false,
+  liveCache: null,
+  todayEnergyKwh: undefined, // number | null | "zero"
   telemetryCache: null, // Latest full/merged TelemetryResponse
   telemetryCacheKey: null,
+  energyCache: null,
+  energyProfileCache: null,
+  foulingCache: null,
+  diagnosticsCache: null,
+  snapshotsCache: null,
   relaysCache: null,
   lastTelemetryTsMs: null,
   lastTailSyncWallMs: 0,
@@ -78,16 +98,8 @@ function hideBanner() {
   if (el) el.classList.add("is-hidden");
 }
 
-function fmt(val, decimals = 1, unit = "") {
-  if (val === null || val === undefined || Number.isNaN(val)) return "—";
-  return `${Number(val).toFixed(decimals)}${unit ? ` ${unit}` : ""}`;
-}
-
-function formatAge(ageS) {
-  if (ageS === null || ageS === undefined) return "no data";
-  if (ageS < 60) return `${Math.round(ageS)}s ago`;
-  if (ageS < 3600) return `${Math.round(ageS / 60)}m ago`;
-  return `${(ageS / 3600).toFixed(1)}h ago`;
+function statusLabel(err) {
+  return err?.status || t("banner.network");
 }
 
 function buildWindowParams({ forFouling = false } = {}) {
@@ -112,6 +124,40 @@ function canTailPoll() {
     (state.preset === "6h" || state.preset === "24h") &&
     (state.telemetryRes === "auto" || state.telemetryRes === "raw")
   );
+}
+
+function renderDeviceSubtitle() {
+  const titleEl = $("device-title");
+  const subEl = $("device-subtitle");
+  if (!state.metadata) {
+    if (titleEl) titleEl.textContent = t("doc.title");
+    if (subEl) subEl.textContent = t("brand.subtitleLoading");
+    return;
+  }
+  const m = state.metadata;
+  if (titleEl) titleEl.textContent = m.device?.model || t("doc.title");
+  if (subEl) {
+    subEl.textContent = t("brand.subtitleFmt", {
+      controller: m.device?.controller || "Carel",
+      fw: m.device?.firmware || "?",
+    });
+  }
+}
+
+function updatePauseButton() {
+  const btn = $("pause-btn");
+  if (!btn) return;
+  btn.textContent = state.paused ? t("controls.resume") : t("controls.pause");
+  btn.setAttribute("aria-pressed", String(state.paused));
+  btn.classList.toggle("is-paused", state.paused);
+}
+
+function updateLangSwitcherUi(lang) {
+  document.querySelectorAll("#lang-group .btn-seg").forEach((btn) => {
+    const active = btn.dataset.lang === lang;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
 }
 
 /* ---------------- Live KPI Rendering ---------------- */
@@ -149,7 +195,22 @@ function setActuatorPill(id, label, active, { isDefrost = false } = {}) {
   el.classList.toggle("is-off", !active);
 }
 
+function renderTodayEnergy() {
+  const el = $("kpi-today-kwh");
+  if (!el) return;
+  if (state.todayEnergyKwh === undefined) {
+    el.textContent = t("kpi.today", { value: "—" });
+  } else if (state.todayEnergyKwh === "zero") {
+    el.textContent = t("kpi.today", { value: formatUnit(0, 2, "kWh") });
+  } else if (state.todayEnergyKwh === null) {
+    el.textContent = t("kpi.today", { value: "—" });
+  } else {
+    el.textContent = t("kpi.today", { value: formatUnit(state.todayEnergyKwh, 2, "kWh") });
+  }
+}
+
 function renderLiveKpis(live) {
+  state.liveCache = live;
   const statePill = $("operating-state-pill");
   const pill = $("status-pill");
   const dhwCard = $("kpi-dhw");
@@ -162,11 +223,11 @@ function renderLiveKpis(live) {
   if (!live || !live.has_data) {
     state.lastLiveTs = null;
     if (statePill) {
-      statePill.textContent = "Offline";
+      statePill.textContent = translateOperatingState(null);
       statePill.className = "pill pill-state-offline";
     }
     if (pill) {
-      pill.textContent = "No telemetry yet";
+      pill.textContent = t("status.noTelemetry");
       pill.className = "pill pill-warn";
     }
     $("kpi-b2-b1").textContent = "—";
@@ -178,16 +239,16 @@ function renderLiveKpis(live) {
     }
     $("kpi-b8-minus-b2").textContent = "B8 − B2: —";
     $("kpi-b3").textContent = "—";
-    if (b3Sub) b3Sub.textContent = "Coil B9: —";
+    if (b3Sub) b3Sub.textContent = t("kpi.coilSub", { value: "—" });
     $("kpi-total-w").textContent = "—";
     if (dhwCard) dhwCard.classList.remove("kpi-warn");
 
-    setActuatorPill("pill-comp", "Compressor: —", false);
-    setActuatorPill("pill-pump", "Pump CO: —", false);
-    setActuatorPill("pill-fan", "Outdoor Fan: —", false);
-    setActuatorPill("pill-d03", "4-Way Valve (D03): —", false);
-    setActuatorPill("pill-d06", "Crankcase (D06): —", false);
-    setActuatorPill("pill-d05", "Chassis (D05): —", false);
+    setActuatorPill("pill-comp", t("actuators.comp", { value: "—" }), false);
+    setActuatorPill("pill-pump", t("actuators.pump", { value: "—" }), false);
+    setActuatorPill("pill-fan", t("actuators.fan", { value: "—" }), false);
+    setActuatorPill("pill-d03", t("actuators.d03", { value: "—" }), false);
+    setActuatorPill("pill-d06", t("actuators.d06", { value: "—" }), false);
+    setActuatorPill("pill-d05", t("actuators.d05", { value: "—" }), false);
 
     [
       "tech-b4",
@@ -213,65 +274,78 @@ function renderLiveKpis(live) {
 
   const opState = live.operating_state || null;
   if (statePill) {
-    const label = opState && OPERATING_STATE_LABELS[opState] ? OPERATING_STATE_LABELS[opState] : "Offline";
-    const cls = opState && OPERATING_STATE_LABELS[opState] ? `pill-state-${opState}` : "pill-state-offline";
+    const label = translateOperatingState(opState);
+    const cls =
+      opState && KNOWN_OPERATING_STATES.has(opState)
+        ? `pill-state-${opState}`
+        : "pill-state-offline";
     statePill.textContent = label;
     statePill.className = `pill ${cls}`;
   }
 
   if (pill) {
     const ageLabel = formatAge(live.sample_age_s);
-    pill.textContent = live.is_stale ? `Stale • ${ageLabel}` : `Live • ${ageLabel}`;
+    pill.textContent = live.is_stale
+      ? t("status.stale", { age: ageLabel })
+      : t("status.live", { age: ageLabel });
     pill.className = `pill ${live.is_stale ? "pill-warn" : "pill-ok"}`;
   }
 
-  const t = live.temperatures || {};
+  const temps = live.temperatures || {};
   const p = live.pressures || {};
   const a = live.actuators || {};
   const pw = live.power_w || {};
   const fc02 = live.fc02 || {};
   const cand = live.candidates || {};
 
-  $("kpi-b2-b1").textContent = `${fmt(t.outlet_temp_c, 1, "°C")} / ${fmt(t.inlet_temp_c, 1, "°C")}`;
-  $("kpi-delta-t").textContent = `ΔT: ${fmt(t.delta_t_c, 1, "K")}`;
+  $("kpi-b2-b1").textContent = `${formatUnit(temps.outlet_temp_c, 1, "°C")} / ${formatUnit(temps.inlet_temp_c, 1, "°C")}`;
+  $("kpi-delta-t").textContent = `ΔT: ${formatUnit(temps.delta_t_c, 1, "K")}`;
 
   // Highlight B8 - B2 > 0.5 C tank-bleed ONLY when circulation is active (pump_output_pct > 0)
-  const pumpActive = a.pump_output_pct !== null && a.pump_output_pct !== undefined && a.pump_output_pct > 0;
+  const pumpActive =
+    a.pump_output_pct !== null && a.pump_output_pct !== undefined && a.pump_output_pct > 0;
   const isTankBleed =
     pumpActive &&
-    t.dhw_minus_outlet_c !== null &&
-    t.dhw_minus_outlet_c !== undefined &&
-    t.dhw_minus_outlet_c > 0.5;
+    temps.dhw_minus_outlet_c !== null &&
+    temps.dhw_minus_outlet_c !== undefined &&
+    temps.dhw_minus_outlet_c > 0.5;
 
-  if (b8Val) b8Val.textContent = fmt(t.hot_water_temp_c, 1, "°C");
+  if (b8Val) b8Val.textContent = formatUnit(temps.hot_water_temp_c, 1, "°C");
   if (dhwTrend) {
     const slope = live.dhw_trend_c_per_h;
     if (slope === null || slope === undefined || Number.isNaN(slope)) {
       dhwTrend.textContent = "";
       dhwTrend.className = "kpi-trend";
     } else {
-      const sign = slope > 0 ? "+" : "";
       const arrow = slope > 0.05 ? "↑" : slope < -0.05 ? "↓" : "→";
-      dhwTrend.textContent = `${arrow} ${sign}${Number(slope).toFixed(2)} °C/h`;
+      dhwTrend.textContent = `${arrow} ${formatSignedNumber(slope, 2)} °C/h`;
       dhwTrend.className = `kpi-trend ${slope > 0.05 ? "trend-up" : slope < -0.05 ? "trend-down" : "trend-flat"}`;
     }
   }
   const bleedNote = isTankBleed
-    ? " • Tank bleed into CO"
-    : !pumpActive && t.dhw_minus_outlet_c !== null && t.dhw_minus_outlet_c !== undefined && t.dhw_minus_outlet_c > 0.5
-      ? " • Pump OFF"
+    ? t("kpi.bleedNote")
+    : !pumpActive &&
+        temps.dhw_minus_outlet_c !== null &&
+        temps.dhw_minus_outlet_c !== undefined &&
+        temps.dhw_minus_outlet_c > 0.5
+      ? t("kpi.pumpOffNote")
       : "";
-  $("kpi-b8-minus-b2").textContent = `B8 − B2: ${fmt(t.dhw_minus_outlet_c, 1, "K")}${bleedNote}`;
+  $("kpi-b8-minus-b2").textContent = `B8 − B2: ${formatUnit(temps.dhw_minus_outlet_c, 1, "K")}${bleedNote}`;
   if (dhwCard) {
     dhwCard.classList.toggle("kpi-warn", isTankBleed);
   }
 
-  $("kpi-b3").textContent = fmt(t.outdoor_temp_c, 1, "°C");
+  $("kpi-b3").textContent = formatUnit(temps.outdoor_temp_c, 1, "°C");
   if (b3Sub) {
+    const coilText = t("kpi.coilSub", { value: formatUnit(temps.coil_temp_c, 1, "°C") });
     if (opState === "defrost") {
-      b3Sub.innerHTML = `<span class="kpi-soak-note">defrost soak</span> • Coil B9: ${fmt(t.coil_temp_c, 1, "°C")}`;
+      b3Sub.textContent = "";
+      const note = document.createElement("span");
+      note.className = "kpi-soak-note";
+      note.textContent = t("kpi.defrostSoak");
+      b3Sub.append(note, ` • ${coilText}`);
     } else {
-      b3Sub.textContent = `Coil B9: ${fmt(t.coil_temp_c, 1, "°C")}`;
+      b3Sub.textContent = coilText;
     }
   }
 
@@ -279,75 +353,103 @@ function renderLiveKpis(live) {
   const totalW = useVi ? pw.total_w_vi : pw.total_w_direct;
   const compW = useVi ? pw.comp_w_vi : pw.comp_w_direct;
   const heatersW = (pw.chassis_heater_w || 0) + (pw.crank_heater_w || 0) + (pw.backup_heater_w || 0);
-  $("kpi-total-w").textContent = fmt(totalW, 0, "W");
+  $("kpi-total-w").textContent = formatUnit(totalW, 0, "W");
 
   // 6-pill live actuator strip
-  const compActive = a.comp_act_speed_rps !== null && a.comp_act_speed_rps !== undefined && a.comp_act_speed_rps > 0;
+  const compActive =
+    a.comp_act_speed_rps !== null &&
+    a.comp_act_speed_rps !== undefined &&
+    a.comp_act_speed_rps > 0;
   const fanActive = a.fan_rpm !== null && a.fan_rpm !== undefined && a.fan_rpm > 0;
   const d03Active = fc02.do3_four_way_valve_candidate === true;
   const d06Active = fc02.do6_crank_heater === true;
   const d05Active = fc02.do5_chassis_heater_candidate === true;
+  const offWord = t("actuators.off");
+  const onWord = t("actuators.on");
 
   setActuatorPill(
     "pill-comp",
-    `Compressor: ${compActive ? fmt(a.comp_act_speed_rps, 1, "rps") : "OFF"}`,
+    t("actuators.comp", {
+      value: compActive ? formatUnit(a.comp_act_speed_rps, 1, "rps") : offWord,
+    }),
     compActive
   );
   setActuatorPill(
     "pill-pump",
-    `Pump CO: ${pumpActive ? fmt(pw.pump_w, 0, "W") : "OFF"}`,
+    pumpActive
+      ? t("actuators.pumpOn", { value: formatUnit(pw.pump_w, 0, "W") })
+      : t("actuators.pump", { value: offWord }),
     pumpActive
   );
   setActuatorPill(
     "pill-fan",
-    `Outdoor Fan: ${fanActive ? fmt(a.fan_rpm, 0, "rpm") : "OFF"}`,
+    t("actuators.fan", { value: fanActive ? formatUnit(a.fan_rpm, 0, "rpm") : offWord }),
     fanActive
   );
   setActuatorPill(
     "pill-d03",
-    `4-Way Valve (D03): ${d03Active ? "ON (Defrost)" : fc02.do3_four_way_valve_candidate === false ? "OFF" : "—"}`,
+    t("actuators.d03", {
+      value: d03Active
+        ? t("actuators.onDefrost")
+        : fc02.do3_four_way_valve_candidate === false
+          ? offWord
+          : "—",
+    }),
     d03Active,
     { isDefrost: true }
   );
   setActuatorPill(
     "pill-d06",
-    `Crankcase (D06): ${d06Active ? "ON" : fc02.do6_crank_heater === false ? "OFF" : "—"}`,
+    t("actuators.d06", {
+      value: d06Active ? onWord : fc02.do6_crank_heater === false ? offWord : "—",
+    }),
     d06Active
   );
   setActuatorPill(
     "pill-d05",
-    `Chassis (D05): ${d05Active ? "ON" : fc02.do5_chassis_heater_candidate === false ? "OFF" : "—"}`,
+    t("actuators.d05", {
+      value: d05Active ? onWord : fc02.do5_chassis_heater_candidate === false ? offWord : "—",
+    }),
     d05Active
   );
 
   // Native <details> technical drawer readouts
-  $("tech-b4").textContent = fmt(t.discharge_gas_temp_c, 1, "°C");
-  $("tech-b5").textContent = fmt(t.suction_gas_temp_c, 1, "°C");
-  $("tech-b6").textContent = fmt(p.discharge_pressure_bar, 1, "bar");
-  $("tech-b7").textContent = fmt(p.suction_pressure_bar, 1, "bar");
-  $("tech-b9").textContent = fmt(t.coil_temp_c, 1, "°C");
-  $("tech-evap").textContent = fmt(t.evaporation_temp_c, 1, "°C");
-  $("tech-sh-suction").textContent = fmt(t.suction_superheat_k, 1, "K");
-  $("tech-sh-discharge").textContent = fmt(cand.drive_temp_candidate, 1, "K");
-  $("tech-eev-main").textContent = fmt(cand.unknown_eev_or_ctrl_207, 0, "steps");
-  $("tech-eev-evi").textContent = fmt(cand.unknown_eev_or_ctrl_309, 0, "steps");
+  $("tech-b4").textContent = formatUnit(temps.discharge_gas_temp_c, 1, "°C");
+  $("tech-b5").textContent = formatUnit(temps.suction_gas_temp_c, 1, "°C");
+  $("tech-b6").textContent = formatUnit(p.discharge_pressure_bar, 1, "bar");
+  $("tech-b7").textContent = formatUnit(p.suction_pressure_bar, 1, "bar");
+  $("tech-b9").textContent = formatUnit(temps.coil_temp_c, 1, "°C");
+  $("tech-evap").textContent = formatUnit(temps.evaporation_temp_c, 1, "°C");
+  $("tech-sh-suction").textContent = formatUnit(temps.suction_superheat_k, 1, "K");
+  $("tech-sh-discharge").textContent = formatUnit(cand.drive_temp_candidate, 1, "K");
+
+  const eevMain = cand.unknown_eev_or_ctrl_207;
+  $("tech-eev-main").textContent =
+    eevMain !== null && eevMain !== undefined && !Number.isNaN(Number(eevMain))
+      ? `${formatNumber(eevMain, 0)} ${pluralize(eevMain, PLURALS.step)}`
+      : "—";
+  const eevEvi = cand.unknown_eev_or_ctrl_309;
+  $("tech-eev-evi").textContent =
+    eevEvi !== null && eevEvi !== undefined && !Number.isNaN(Number(eevEvi))
+      ? `${formatNumber(eevEvi, 0)} ${pluralize(eevEvi, PLURALS.step)}`
+      : "—";
   $("tech-unit-status").textContent =
     cand.unit_status_candidate !== undefined && cand.unit_status_candidate !== null
       ? String(cand.unit_status_candidate)
       : "—";
-  $("tech-power-breakdown").textContent =
-    `Comp ${fmt(compW, 0, "W")} • Fan ${fmt(pw.fan_w, 0, "W")} • Pump ${fmt(pw.pump_w, 0, "W")} • Heaters ${fmt(heatersW, 0, "W")} • Standby ${fmt(pw.standby_w, 0, "W")}`;
+  $("tech-power-breakdown").textContent = t("drawer.powerBreakdownFmt", {
+    comp: formatUnit(compW, 0, "W"),
+    fan: formatUnit(pw.fan_w, 0, "W"),
+    pump: formatUnit(pw.pump_w, 0, "W"),
+    heaters: formatUnit(heatersW, 0, "W"),
+    standby: formatUnit(pw.standby_w, 0, "W"),
+  });
 }
 
 async function fetchTodayEnergy() {
-  const el = $("kpi-today-kwh");
   const anchorDate = state.lastLiveTs ? new Date(state.lastLiveTs) : new Date();
-  const localDay = new Intl.DateTimeFormat("en-CA", {
-    timeZone: state.tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(anchorDate);
+  // Always keep YYYY-MM-DD (en-CA) for backend query parameters
+  const localDay = formatYmd(anchorDate, state.tz);
   const startLocal = `${localDay}T00:00:00`;
 
   try {
@@ -362,15 +464,17 @@ async function fetchTodayEnergy() {
     );
     if (!energy) return; // Aborted
     const tot = energy.totals || {};
-    const kwh = energy.model === "vi" ? tot.total_kwh_vi : tot.total_kwh_direct;
-    if (el) el.textContent = `Today: ${fmt(kwh, 2, "kWh")}`;
+    state.todayEnergyKwh = energy.model === "vi" ? tot.total_kwh_vi : tot.total_kwh_direct;
+    renderTodayEnergy();
     state.lastTodayEnergyWallMs = Date.now();
   } catch (err) {
     if (err instanceof ApiError && err.status === 422) {
-      if (el) el.textContent = "Today: 0.00 kWh";
+      state.todayEnergyKwh = "zero";
+      renderTodayEnergy();
       state.lastTodayEnergyWallMs = Date.now();
-    } else if (el) {
-      el.textContent = "Today: —";
+    } else {
+      state.todayEnergyKwh = null;
+      renderTodayEnergy();
     }
   }
 }
@@ -457,9 +561,12 @@ function mergeTailTelemetry(base, delta, windowMs) {
 
 function updateOverviewBadges(telemetry) {
   const resBadge = $("telemetry-res-badge");
-  if (resBadge) resBadge.textContent = `${telemetry.resolution} (${telemetry.sample_count} pts)`;
+  if (resBadge && telemetry) {
+    const resLabel = telemetry.resolution === "raw" ? t("overview.resRaw").toLowerCase() : telemetry.resolution;
+    resBadge.textContent = t("overview.resPts", { res: resLabel, count: telemetry.sample_count });
+  }
   const candBadge = $("candidate-overlay-badge");
-  if (candBadge) {
+  if (candBadge && telemetry) {
     candBadge.classList.toggle("is-hidden", telemetry.resolution !== "raw");
   }
 }
@@ -467,7 +574,8 @@ function updateOverviewBadges(telemetry) {
 function updateRelaysBadge(telemetry) {
   const modeBadge = $("relays-mode-badge");
   if (modeBadge && telemetry) {
-    modeBadge.textContent = telemetry.relays?.mode === "duty_cycle" ? "duty cycle %" : "stepped 0/1";
+    modeBadge.textContent =
+      telemetry.relays?.mode === "duty_cycle" ? t("diag.modeDuty") : t("diag.modeStepped");
   }
 }
 
@@ -505,7 +613,10 @@ async function pollLiveAndTail() {
     }
   } catch (err) {
     if (err instanceof ApiError) {
-      showBanner(`Live update failed (${err.status || "network"}): ${err.detail}`, { isError: true });
+      showBanner(
+        t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
+        { isError: true }
+      );
     }
   }
 
@@ -533,7 +644,10 @@ async function pollLiveAndTail() {
       hideBanner();
     } catch (err) {
       if (err instanceof ApiError) {
-        showBanner(`Telemetry resync failed (${err.status || "network"}): ${err.detail}`, { isError: true });
+        showBanner(
+          t("banner.resyncFailed", { status: statusLabel(err), detail: err.detail }),
+          { isError: true }
+        );
       }
     }
     return;
@@ -576,11 +690,17 @@ async function pollLiveAndTail() {
         hideBanner();
       } catch (fallbackErr) {
         if (fallbackErr instanceof ApiError) {
-          showBanner(`Telemetry refresh failed: ${fallbackErr.detail}`, { isError: true });
+          showBanner(
+            t("banner.refreshFailed", { detail: fallbackErr.detail }),
+            { isError: true }
+          );
         }
       }
     } else if (err instanceof ApiError) {
-      showBanner(`Tail poll failed (${err.status || "network"}): ${err.detail}`, { isError: true });
+      showBanner(
+        t("banner.tailFailed", { status: statusLabel(err), detail: err.detail }),
+        { isError: true }
+      );
     }
   }
 }
@@ -598,11 +718,18 @@ function renderDailySignatureOnly() {
   if (!statusEl) return;
   statusEl.classList.remove("is-hidden", "badge-fit-ok");
   if (fit !== null) {
-    const sign = fit.slope > 0 ? "+" : "";
-    statusEl.textContent = `Slope: ${sign}${fit.slope.toFixed(2)} kWh/°C • R² ${fit.r2.toFixed(2)}`;
+    statusEl.textContent = t("energy.fitBadge", {
+      slope: formatSignedNumber(fit.slope, 2),
+      r2: formatNumber(fit.r2, 2),
+    });
     statusEl.classList.add("badge-fit-ok");
   } else {
-    statusEl.textContent = `Collecting baseline: ${completeCount}/5 complete days • ${spreadC.toFixed(1)}/4.0 °C spread (fit unlocks at ≥5d & ≥4 °C)`;
+    statusEl.textContent = t("energy.baselineBadge", {
+      count: completeCount,
+      dayWord: pluralize(completeCount, PLURALS.fullDay),
+      spread: formatNumber(spreadC, 1),
+      req: formatNumber(4.0, 1),
+    });
   }
 }
 
@@ -610,22 +737,42 @@ function renderEnergyProfileCharts(profile) {
   state.energyProfileCache = profile;
   const bucketBadge = $("active-power-bucket-badge");
   if (bucketBadge) {
-    bucketBadge.textContent = `${profile.bucket_size} (${profile.active_power.length} pts)`;
+    bucketBadge.textContent = t("energy.activePowerBadge", {
+      bucket: profile.bucket_size,
+      count: profile.active_power.length,
+    });
   }
   const activeNote = $("active-power-note");
   if (activeNote) {
-    activeNote.textContent = `Active heating buckets (${profile.bucket_size}, defrost + 3 min soak excluded) • Color = Return B1 (°C)`;
+    activeNote.textContent = t("energy.activePowerNote", { bucket: profile.bucket_size });
   }
   const dailyNote = $("daily-sig-note");
   if (dailyNote) {
     const expanded = Date.parse(profile.daily_start) < Date.parse(profile.start);
-    dailyNote.textContent = expanded
-      ? "Local-day kWh vs. clean daily avg B3 (last 30d window)"
-      : "Local-day kWh vs. clean daily avg B3";
+    dailyNote.textContent = expanded ? t("energy.dailySigNote30d") : t("energy.dailySigNote");
   }
 
   charts.renderActivePowerVsOutdoor(profile, { tz: state.tz });
   renderDailySignatureOnly();
+}
+
+function renderEnergySummaryAndChart(energy) {
+  const useVi = energy.model === "vi";
+  const tot = energy.totals;
+  const totalKwh = useVi ? tot.total_kwh_vi : tot.total_kwh_direct;
+  const compKwh = useVi ? tot.comp_kwh_vi : tot.comp_kwh_direct;
+  const auxKwh = tot.fan_kwh + tot.pump_kwh;
+  const heatStbyKwh =
+    tot.chassis_heater_kwh + tot.crank_heater_kwh + tot.backup_heater_kwh + tot.standby_kwh;
+
+  $("en-total").textContent = formatUnit(totalKwh, 2, "kWh");
+  $("en-comp").textContent = `${formatUnit(compKwh, 2, "kWh")} (${energy.model.toUpperCase()})`;
+  $("en-aux").textContent = formatUnit(auxKwh, 2, "kWh");
+  $("en-heat-stby").textContent = formatUnit(heatStbyKwh, 2, "kWh");
+  $("en-coverage").textContent = `${formatUnit(energy.coverage_pct, 1, "%")} (${formatUnit(energy.valid_hours, 1, "h")})`;
+  $("en-run-gaps").textContent = `${formatUnit(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} ${pluralize(energy.gap_capped_count, PLURALS.gap)}`;
+
+  charts.renderEnergy(energy, { tz: state.tz });
 }
 
 async function fetchEnergyTab() {
@@ -637,22 +784,8 @@ async function fetchEnergyTab() {
 
   const energy = energyRes.status === "fulfilled" ? energyRes.value : null;
   if (energy) {
-    const useVi = energy.model === "vi";
-    const tot = energy.totals;
-    const totalKwh = useVi ? tot.total_kwh_vi : tot.total_kwh_direct;
-    const compKwh = useVi ? tot.comp_kwh_vi : tot.comp_kwh_direct;
-    const auxKwh = tot.fan_kwh + tot.pump_kwh;
-    const heatStbyKwh =
-      tot.chassis_heater_kwh + tot.crank_heater_kwh + tot.backup_heater_kwh + tot.standby_kwh;
-
-    $("en-total").textContent = fmt(totalKwh, 2, "kWh");
-    $("en-comp").textContent = `${fmt(compKwh, 2, "kWh")} (${energy.model.toUpperCase()})`;
-    $("en-aux").textContent = fmt(auxKwh, 2, "kWh");
-    $("en-heat-stby").textContent = fmt(heatStbyKwh, 2, "kWh");
-    $("en-coverage").textContent = `${fmt(energy.coverage_pct, 1, "%")} (${fmt(energy.valid_hours, 1, "h")})`;
-    $("en-run-gaps").textContent = `${fmt(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} gaps`;
-
-    charts.renderEnergy(energy, { tz: state.tz });
+    state.energyCache = energy;
+    renderEnergySummaryAndChart(energy);
   }
 
   const profile = profileRes.status === "fulfilled" ? profileRes.value : null;
@@ -676,6 +809,7 @@ async function fetchFoulingTab() {
   };
   const fouling = await api.getFouling(params);
   if (!fouling) return;
+  state.foulingCache = fouling;
   charts.renderFouling(fouling, { tz: state.tz });
 }
 
@@ -688,7 +822,7 @@ function renderErrorsTable(errors, fmtTime) {
     const td = document.createElement("td");
     td.colSpan = 6;
     td.className = "empty-cell";
-    td.textContent = "No poll errors or retries recorded in this window.";
+    td.textContent = t("diag.noErrors");
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -701,8 +835,8 @@ function renderErrorsTable(errors, fmtTime) {
     const cells = [
       fmtTime.full(Date.parse(row.ts)),
       row.tier,
-      row.ok ? "OK (retried)" : "FAILED",
-      `${fmt(row.poll_latency_ms, 0, "ms")}`,
+      row.ok ? t("diag.statusRetried") : t("diag.statusFailed"),
+      formatUnit(row.poll_latency_ms, 0, "ms"),
       String(row.recovered_retries),
       errEntries || "—",
     ];
@@ -715,6 +849,13 @@ function renderErrorsTable(errors, fmtTime) {
   }
 }
 
+function formatDecodedValue(val, unit) {
+  if (val === null || val === undefined) return "∅";
+  const formatted =
+    typeof val === "number" ? formatAxisNumber(val, 3) : String(val);
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
 function renderSnapshotsTable(items, fmtTime) {
   const tbody = $("table-snapshots")?.querySelector("tbody");
   if (!tbody) return;
@@ -724,7 +865,7 @@ function renderSnapshotsTable(items, fmtTime) {
     const td = document.createElement("td");
     td.colSpan = 4;
     td.className = "empty-cell";
-    td.textContent = "No slow-tier config snapshots recorded yet.";
+    td.textContent = t("diag.noSnapshots");
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -735,21 +876,24 @@ function renderSnapshotsTable(items, fmtTime) {
     const tdTime = document.createElement("td");
     tdTime.textContent = fmtTime.full(Date.parse(snap.ts));
     const tdReason = document.createElement("td");
-    tdReason.textContent = snap.reason;
+    tdReason.textContent = translateSnapshotReason(snap.reason);
     const tdLat = document.createElement("td");
-    tdLat.textContent = fmt(snap.poll_latency_ms, 0, "ms");
+    tdLat.textContent = formatUnit(snap.poll_latency_ms, 0, "ms");
 
     const tdDiff = document.createElement("td");
     if (!snap.diff || snap.diff.length === 0) {
-      tdDiff.textContent = snap.reason === "startup" ? "Baseline captured" : "No changes";
+      tdDiff.textContent =
+        snap.reason === "startup" ? t("diag.baselineCaptured") : t("diag.noChanges");
     } else {
       for (const d of snap.diff) {
         const chip = document.createElement("span");
         chip.className = "diff-chip";
-        const label = d.key ? `${d.name} (${d.address_key})` : d.name;
-        const unit = d.unit ? ` ${d.unit}` : "";
-        const oldTxt = d.old_decoded !== null && d.old_decoded !== undefined ? `${d.old_decoded}${unit}` : "∅";
-        const newTxt = d.new_decoded !== null && d.new_decoded !== undefined ? `${d.new_decoded}${unit}` : "∅";
+        const localized = d.key
+          ? translateRegisterLabel(d.key, { name: d.name, verified: d.verified }, d.name)
+          : d.name;
+        const label = d.key ? `${localized} (${d.address_key})` : localized;
+        const oldTxt = formatDecodedValue(d.old_decoded, d.unit);
+        const newTxt = formatDecodedValue(d.new_decoded, d.unit);
         chip.textContent = `${label}: ${oldTxt} → ${newTxt}`;
         tdDiff.appendChild(chip);
       }
@@ -769,22 +913,26 @@ function renderCalibrationTable(cal, fmtTime) {
     const td = document.createElement("td");
     td.colSpan = 4;
     td.className = "empty-cell";
-    td.textContent = "Calibration unavailable.";
+    td.textContent = t("diag.calUnavailable");
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
   }
   if (metaEl) {
     const updated = cal.updated_at ? fmtTime.full(Date.parse(cal.updated_at)) : "—";
-    metaEl.textContent = `Active row "${cal.name}" • updated ${updated}${cal.notes ? ` • ${cal.notes}` : ""}`;
+    metaEl.textContent = t("diag.calMetaFmt", {
+      name: cal.name,
+      updated,
+      notes: cal.notes ? ` • ${cal.notes}` : "",
+    });
   }
   const pairs = [
-    ["Default Model", cal.default_comp_model.toUpperCase(), "Inverter Efficiency", fmt(cal.inverter_efficiency, 3)],
-    ["Motor Power Factor", fmt(cal.motor_pf, 3), "Inverter Overhead", fmt(cal.inverter_active_overhead_w, 1, "W")],
-    ["Fan Idle / Max", `${fmt(cal.fan_idle_w, 1)} / ${fmt(cal.fan_max_w, 1)} W`, "Fan Reference RPM", fmt(cal.fan_ref_rpm, 0, "rpm")],
-    ["Pump Min / Var", `${fmt(cal.pump_min_w, 1)} / ${fmt(cal.pump_var_w, 1)} W`, "Standby Electronics", fmt(cal.standby_w, 1, "W")],
-    ["Chassis Heater (D05)", fmt(cal.chassis_heater_w, 1, "W"), "Crankcase Heater (D06)", fmt(cal.crank_heater_w, 1, "W")],
-    ["Backup Heater (D09)", fmt(cal.backup_heater_w, 1, "W"), "Profile Name", cal.name],
+    [t("cal.defaultModel"), cal.default_comp_model.toUpperCase(), t("cal.invEff"), formatNumber(cal.inverter_efficiency, 3)],
+    [t("cal.motorPf"), formatNumber(cal.motor_pf, 3), t("cal.invOverhead"), formatUnit(cal.inverter_active_overhead_w, 1, "W")],
+    [t("cal.fanIdleMax"), `${formatNumber(cal.fan_idle_w, 1)} / ${formatNumber(cal.fan_max_w, 1)} W`, t("cal.fanRefRpm"), formatUnit(cal.fan_ref_rpm, 0, "rpm")],
+    [t("cal.pumpMinVar"), `${formatNumber(cal.pump_min_w, 1)} / ${formatNumber(cal.pump_var_w, 1)} W`, t("cal.standbyW"), formatUnit(cal.standby_w, 1, "W")],
+    [t("cal.chassisW"), formatUnit(cal.chassis_heater_w, 1, "W"), t("cal.crankW"), formatUnit(cal.crank_heater_w, 1, "W")],
+    [t("cal.backupW"), formatUnit(cal.backup_heater_w, 1, "W"), t("cal.profileName"), cal.name],
   ];
   for (const [k1, v1, k2, v2] of pairs) {
     const tr = document.createElement("tr");
@@ -797,8 +945,34 @@ function renderCalibrationTable(cal, fmtTime) {
   }
 }
 
+function renderDiagnosticsSummaryAndChart(diag, fmtTime) {
+  const f = diag.summary.fast;
+  const s = diag.summary.slow;
+  $("diag-bucket-badge").textContent = diag.bucket;
+  $("diag-fast-ok").textContent =
+    f.ok_rate_pct !== null
+      ? `${formatUnit(f.ok_rate_pct, 1, "%")} (${f.ok_cycles}/${f.total_cycles})`
+      : t("diag.noCycles");
+  $("diag-fast-lat").textContent =
+    f.p50_latency_ms !== null
+      ? `${formatNumber(f.p50_latency_ms, 0)} / ${formatNumber(f.p95_latency_ms, 0)} / ${formatNumber(f.max_latency_ms, 0)} ms`
+      : "—";
+  $("diag-fast-err").textContent = `${f.total_recovered_retries} ${pluralize(f.total_recovered_retries, PLURALS.retry)} / ${f.total_errors} ${pluralize(f.total_errors, PLURALS.error)}`;
+  $("diag-slow-ok").textContent =
+    s.ok_rate_pct !== null
+      ? `${formatUnit(s.ok_rate_pct, 1, "%")} (${s.ok_cycles}/${s.total_cycles})`
+      : t("diag.noCycles");
+  $("diag-slow-lat").textContent =
+    s.p50_latency_ms !== null
+      ? `${formatNumber(s.p50_latency_ms, 0)} / ${formatNumber(s.max_latency_ms, 0)} ms`
+      : "—";
+
+  charts.renderDiagnostics(diag, { tz: state.tz });
+  renderErrorsTable(diag.recent_errors, fmtTime);
+}
+
 async function fetchDiagnosticsTab() {
-  const fmtTime = createTimeFormatter(state.tz);
+  const fmtTime = createLocaleTimeFormatter(state.tz);
   const relayRes = effectiveRelayResolution();
   const relayCacheKey = buildTelemetryCacheKey(relayRes);
   const reuseCache =
@@ -830,23 +1004,8 @@ async function fetchDiagnosticsTab() {
   const relayTelemetry = relaysRes.status === "fulfilled" ? relaysRes.value : null;
 
   if (diag) {
-    const f = diag.summary.fast;
-    const s = diag.summary.slow;
-    $("diag-bucket-badge").textContent = diag.bucket;
-    $("diag-fast-ok").textContent =
-      f.ok_rate_pct !== null ? `${fmt(f.ok_rate_pct, 1, "%")} (${f.ok_cycles}/${f.total_cycles})` : "No cycles";
-    $("diag-fast-lat").textContent =
-      f.p50_latency_ms !== null
-        ? `${fmt(f.p50_latency_ms, 0)} / ${fmt(f.p95_latency_ms, 0)} / ${fmt(f.max_latency_ms, 0)} ms`
-        : "—";
-    $("diag-fast-err").textContent = `${f.total_recovered_retries} retries / ${f.total_errors} errs`;
-    $("diag-slow-ok").textContent =
-      s.ok_rate_pct !== null ? `${fmt(s.ok_rate_pct, 1, "%")} (${s.ok_cycles}/${s.total_cycles})` : "No cycles";
-    $("diag-slow-lat").textContent =
-      s.p50_latency_ms !== null ? `${fmt(s.p50_latency_ms, 0)} / ${fmt(s.max_latency_ms, 0)} ms` : "—";
-
-    charts.renderDiagnostics(diag, { tz: state.tz });
-    renderErrorsTable(diag.recent_errors, fmtTime);
+    state.diagnosticsCache = diag;
+    renderDiagnosticsSummaryAndChart(diag, fmtTime);
   }
 
   if (relayTelemetry) {
@@ -859,6 +1018,7 @@ async function fetchDiagnosticsTab() {
   }
 
   if (snaps) {
+    state.snapshotsCache = snaps;
     renderSnapshotsTable(snaps.items, fmtTime);
   }
   if (cal) {
@@ -868,6 +1028,63 @@ async function fetchDiagnosticsTab() {
 
   if (diagRes.status === "rejected" && diagRes.reason instanceof ApiError) {
     throw diagRes.reason;
+  }
+}
+
+/* ---------------- Cache-Only Re-Render (PL/EN Switch & Theme Change) ---------------- */
+
+function rerenderActiveTabFromCache() {
+  const fmtTime = createLocaleTimeFormatter(state.tz);
+  if (state.activeTab === "overview" && state.telemetryCache) {
+    updateOverviewBadges(state.telemetryCache);
+    charts.renderOverview(state.telemetryCache, state.metadata, {
+      showRefrigerant: state.showRefrigerant,
+      showStateBands: state.showStateBands,
+      preserveZoom: true,
+      tz: state.tz,
+    });
+  } else if (state.activeTab === "energy") {
+    if (state.energyCache) {
+      renderEnergySummaryAndChart(state.energyCache);
+    }
+    if (state.energyProfileCache) {
+      renderEnergyProfileCharts(state.energyProfileCache);
+    }
+  } else if (state.activeTab === "fouling" && state.foulingCache) {
+    charts.renderFouling(state.foulingCache, { tz: state.tz });
+  } else if (state.activeTab === "diagnostics") {
+    if (state.diagnosticsCache) {
+      renderDiagnosticsSummaryAndChart(state.diagnosticsCache, fmtTime);
+    }
+    if (state.relaysCache) {
+      updateRelaysBadge(state.relaysCache);
+      charts.renderRelays(state.relaysCache, state.metadata, {
+        hideConstantBits: state.hideConstantBits,
+        tz: state.tz,
+      });
+    }
+    if (state.snapshotsCache) {
+      renderSnapshotsTable(state.snapshotsCache.items, fmtTime);
+    }
+    if (state.calibration) {
+      renderCalibrationTable(state.calibration, fmtTime);
+    }
+  }
+}
+
+function setLanguage(lang, { rerender = true } = {}) {
+  const activeLang = setLang(lang);
+  updateLangSwitcherUi(activeLang);
+  applyDomTranslations(document, activeLang);
+  updatePauseButton();
+  renderDeviceSubtitle();
+  renderTodayEnergy();
+  if (state.liveCache) {
+    renderLiveKpis(state.liveCache);
+  }
+  if (rerender) {
+    rerenderActiveTabFromCache();
+    requestAnimationFrame(() => charts.resizeAll());
   }
 }
 
@@ -896,7 +1113,10 @@ async function loadActiveTab({ resetZoom = false } = {}) {
     hideBanner();
   } catch (err) {
     if (err instanceof ApiError) {
-      showBanner(`Request failed (${err.status || "network"}): ${err.detail}`, { isError: true });
+      showBanner(
+        t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
+        { isError: true }
+      );
     }
   }
 }
@@ -965,6 +1185,13 @@ function startPollingTimer() {
 function bindEvents() {
   $("error-banner-close")?.addEventListener("click", hideBanner);
 
+  $("lang-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lang]");
+    if (!btn) return;
+    if (btn.dataset.lang === getLang()) return;
+    setLanguage(btn.dataset.lang, { rerender: true });
+  });
+
   $("preset-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-preset]");
     if (!btn) return;
@@ -982,7 +1209,7 @@ function bindEvents() {
     const startVal = $("custom-start").value;
     const endVal = $("custom-end").value;
     if (!startVal) {
-      showBanner("Select a start date/time for a custom range.");
+      showBanner(t("banner.customStartRequired"));
       return;
     }
     state.customStart = startVal;
@@ -995,10 +1222,7 @@ function bindEvents() {
 
   $("pause-btn")?.addEventListener("click", () => {
     state.paused = !state.paused;
-    const btn = $("pause-btn");
-    btn.textContent = state.paused ? "Resume" : "Pause";
-    btn.setAttribute("aria-pressed", String(state.paused));
-    btn.classList.toggle("is-paused", state.paused);
+    updatePauseButton();
     if (!state.paused) {
       pollLiveAndTail();
     }
@@ -1114,20 +1338,12 @@ function bindEvents() {
   });
 
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
-    if (state.activeTab === "overview" && state.telemetryCache) {
-      charts.renderOverview(state.telemetryCache, state.metadata, {
-        showRefrigerant: state.showRefrigerant,
-        showStateBands: state.showStateBands,
-        preserveZoom: true,
-        tz: state.tz,
-      });
-    } else {
-      loadActiveTab({ resetZoom: false });
-    }
+    rerenderActiveTabFromCache();
   });
 }
 
 async function bootstrap() {
+  setLanguage(getLang(), { rerender: false });
   bindEvents();
 
   let calWarning = null;
@@ -1141,14 +1357,10 @@ async function bootstrap() {
     state.metadata = m;
     state.tz = m.display_timezone || "Europe/Warsaw";
     state.fastIntervalMs = Math.max(5_000, Math.round((m.fast_interval_s || 25) * 1000));
-    $("device-title").textContent = m.device?.model || "Sprsun Heat Pump Monitor";
-    $("device-subtitle").textContent =
-      `${m.device?.controller || "Carel"} • FW ${m.device?.firmware || "?"} • Read-Only Local Dashboard`;
+    renderDeviceSubtitle();
     $("tz-pill").textContent = state.tz;
   } else {
-    showBanner("Failed to load /api/v1/metadata — dashboard labels may be incomplete.", {
-      isError: true,
-    });
+    showBanner(t("banner.metaFailed"), { isError: true });
   }
 
   if (calResult.status === "fulfilled" && calResult.value) {
@@ -1156,8 +1368,7 @@ async function bootstrap() {
     state.model = calResult.value.default_comp_model || "vi";
   } else {
     state.model = "vi";
-    calWarning =
-      "Active power calibration unavailable (DB starting or unreachable); defaulting to VI model.";
+    calWarning = t("banner.calFallback");
   }
 
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
@@ -1173,9 +1384,10 @@ async function bootstrap() {
     if (live) renderLiveKpis(live);
   } catch (err) {
     if (err instanceof ApiError) {
-      showBanner(`Live telemetry unavailable (${err.status || "network"}): ${err.detail}`, {
-        isError: true,
-      });
+      showBanner(
+        t("banner.liveUnavailable", { status: statusLabel(err), detail: err.detail }),
+        { isError: true }
+      );
     }
   }
 

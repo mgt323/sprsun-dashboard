@@ -684,6 +684,8 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     index_res = client.get("/")
     assert index_res.status_code == 200
     assert index_res.headers.get("cache-control") == "no-cache"
+    assert '<html lang="pl">' in index_res.text
+    assert "/static/i18n.js" in index_res.text
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
     vendor_res = client.get("/static/vendor/echarts.min.js")
@@ -694,6 +696,12 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     app_js = client.get("/static/app.js")
     assert app_js.status_code == 200
     assert app_js.headers.get("cache-control") == "no-cache"
+
+    i18n_js = client.get("/static/i18n.js")
+    assert i18n_js.status_code == 200
+    assert i18n_js.headers.get("cache-control") == "no-cache"
+    assert "sprsun_lang" in i18n_js.text
+    assert len(i18n_js.content) > 1_000
 
 
 def test_classify_operating_state_all_modes_and_nulls() -> None:

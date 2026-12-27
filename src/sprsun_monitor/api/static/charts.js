@@ -1,9 +1,24 @@
 /**
  * Apache ECharts 5.6.0 panel builders, synchronized overview group,
  * gap_capped time-axis break injection, and ResizeObserver management.
+ * Localized via `/static/i18n.js` (PL default / EN switcher).
  */
 
 /* global echarts */
+
+import {
+  PLURALS,
+  createLocaleTimeFormatter,
+  formatAxisNumber,
+  formatFoulingBandLabel,
+  formatNumber,
+  formatUnit,
+  pluralize,
+  t,
+  translateFc02Label,
+  translateOperatingState,
+  translateRegisterLabel,
+} from "/static/i18n.js";
 
 const OVERVIEW_GROUP = "telemetry-group";
 
@@ -52,42 +67,7 @@ function themeColors() {
 }
 
 export function createTimeFormatter(tz) {
-  const shortFmt = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  const fullFmt = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-  const dayFmt = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const ymdFmt = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  return {
-    short: (ms) => shortFmt.format(new Date(ms)),
-    full: (ms) => fullFmt.format(new Date(ms)),
-    day: (ms) => dayFmt.format(new Date(ms)),
-    ymd: (ms) => ymdFmt.format(new Date(ms)),
-  };
+  return createLocaleTimeFormatter(tz);
 }
 
 /**
@@ -101,12 +81,12 @@ export function buildTimeSeriesData(tsMs, values, gapCapped = null) {
   }
   const out = [];
   for (let i = 0; i < tsMs.length; i += 1) {
-    const t = tsMs[i];
+    const tMs = tsMs[i];
     if (gapCapped && gapCapped[i] === true && i > 0) {
-      out.push([t - 1, null]);
+      out.push([tMs - 1, null]);
     }
     const v = values[i];
-    out.push([t, v === undefined ? null : v]);
+    out.push([tMs, v === undefined ? null : v]);
   }
   return out;
 }
@@ -118,13 +98,6 @@ function stateBandColors(dark) {
     shutdown: "rgba(148, 163, 184, 0.16)",
   };
 }
-
-const STATE_LABELS = {
-  heating: "Heating",
-  defrost: "Defrost",
-  standby: "Standby",
-  shutdown: "Shutdown",
-};
 
 /**
  * Build ECharts `markArea` intervals from columnar `series.operating_state`.
@@ -194,13 +167,6 @@ export function buildOperatingStateMarkArea(
   return areas;
 }
 
-function fmtNum(val, decimals = 1, unit = "") {
-  if (val === null || val === undefined || Number.isNaN(val)) {
-    return "—";
-  }
-  return `${Number(val).toFixed(decimals)}${unit ? ` ${unit}` : ""}`;
-}
-
 export function computeLinearFit(points, { minPoints = 5, minSpread = 4.0 } = {}) {
   if (!Array.isArray(points) || points.length < minPoints) {
     return null;
@@ -253,11 +219,8 @@ function escapeHtml(str) {
 }
 
 function labelForSeries(metaBySeriesKey, seriesKey, fallback) {
-  const item = metaBySeriesKey.get(seriesKey);
-  if (!item) {
-    return fallback;
-  }
-  return item.verified ? item.name : `${item.name} [?]`;
+  const item = metaBySeriesKey.get(seriesKey) || null;
+  return translateRegisterLabel(seriesKey, item, fallback);
 }
 
 export class DashboardCharts {
@@ -368,9 +331,9 @@ export class DashboardCharts {
       preserveZoom = false,
       tz = "UTC",
     } = options;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
-    const tsMs = (telemetry.ts || []).map((t) => Date.parse(t));
+    const tsMs = (telemetry.ts || []).map((ts) => Date.parse(ts));
     if (tsMs.length > 0) {
       this._lastMaxTs = tsMs[tsMs.length - 1];
     }
@@ -436,9 +399,9 @@ export class DashboardCharts {
   renderRelays(telemetry, metadata, { hideConstantBits = false, tz = "UTC" } = {}) {
     const relaysChart = this._ensure("relays", "chart-relays");
     if (!relaysChart || !telemetry) return;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
-    const tsMs = (telemetry.ts || []).map((t) => Date.parse(t));
+    const tsMs = (telemetry.ts || []).map((ts) => Date.parse(ts));
     const independentZoom = [
       { type: "inside", xAxisIndex: 0, filterMode: "none" },
       { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, filterMode: "none" },
@@ -549,12 +512,12 @@ export class DashboardCharts {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
             const opState = stateByTs.get(tMs);
-            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const stateSuffix = opState ? ` • ${translateOperatingState(opState)}` : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
-              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "°C")}</strong>`);
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(v, 1, "°C")}</strong>`);
             }
             return lines.join("<br>");
           },
@@ -572,14 +535,14 @@ export class DashboardCharts {
         },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
           type: "value",
           name: "°C",
           nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         dataZoom,
@@ -594,8 +557,11 @@ export class DashboardCharts {
     const s = telemetry.series;
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
+    const deltaTName = t("series.deltaT");
+    const b8MinusB2Name = t("series.b8MinusB2");
+
     const dtSeries = {
-      name: "ΔT (B2 − B1)",
+      name: deltaTName,
       type: "line",
       showSymbol: false,
       lineStyle: { width: 1.8 },
@@ -629,12 +595,12 @@ export class DashboardCharts {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
             const opState = stateByTs.get(tMs);
-            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const stateSuffix = opState ? ` • ${translateOperatingState(opState)}` : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
-              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "K")}</strong>`);
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(v, 1, "K")}</strong>`);
             }
             return lines.join("<br>");
           },
@@ -642,7 +608,7 @@ export class DashboardCharts {
         legend: {
           type: "scroll",
           top: 0,
-          selected: { "B8 − B2": false },
+          selected: { [b8MinusB2Name]: false },
           textStyle: { color: theme.muted, fontSize: 11 },
         },
         grid: {
@@ -653,21 +619,21 @@ export class DashboardCharts {
         },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
           type: "value",
           name: "K",
           nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         dataZoom,
         series: [
           dtSeries,
           {
-            name: "B8 − B2",
+            name: b8MinusB2Name,
             type: "line",
             showSymbol: false,
             lineStyle: { width: 1.3, type: "dotted" },
@@ -687,7 +653,7 @@ export class DashboardCharts {
 
     const series = [
       {
-        name: `Compressor (${telemetry.model.toUpperCase()})`,
+        name: t("series.compressor", { model: telemetry.model.toUpperCase() }),
         type: "line",
         stack: "power",
         showSymbol: false,
@@ -697,7 +663,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.power_comp_w, gc),
       },
       {
-        name: "Fan",
+        name: t("series.fan"),
         type: "line",
         stack: "power",
         showSymbol: false,
@@ -707,7 +673,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.power_fan_w, gc),
       },
       {
-        name: "Pump",
+        name: t("series.pump"),
         type: "line",
         stack: "power",
         showSymbol: false,
@@ -717,7 +683,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.power_pump_w, gc),
       },
       {
-        name: "Heaters",
+        name: t("series.heaters"),
         type: "line",
         stack: "power",
         showSymbol: false,
@@ -727,7 +693,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.power_heaters_w, gc),
       },
       {
-        name: "Standby",
+        name: t("series.standby"),
         type: "line",
         stack: "power",
         showSymbol: false,
@@ -752,7 +718,7 @@ export class DashboardCharts {
       const unitStatusName = labelForSeries(
         metaBySeriesKey,
         "unit_status_candidate",
-        "Unit Status [?]"
+        "Unit Status (217)"
       );
       legendSelected[unitStatusName] = false;
       series.push({
@@ -791,11 +757,11 @@ export class DashboardCharts {
               }
               const unit = isPower ? "W" : "";
               lines.push(
-                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, isPower ? 0 : 1, unit)}</strong>`
+                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(v, isPower ? 0 : 1, unit)}</strong>`
               );
             }
             if (hasPower) {
-              lines.push(`<strong>Total: ${fmtNum(sumW, 0, "W")}</strong>`);
+              lines.push(`<strong>${escapeHtml(t("series.total"))}: ${formatUnit(sumW, 0, "W")}</strong>`);
             }
             return lines.join("<br>");
           },
@@ -809,7 +775,7 @@ export class DashboardCharts {
         grid: { left: 54, right: 56, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: [
@@ -818,15 +784,15 @@ export class DashboardCharts {
             name: "W",
             min: 0,
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 0) },
             splitLine: { lineStyle: { color: theme.gridLine } },
           },
           {
             type: "value",
-            name: "rps / status",
+            name: t("series.rpsStatusAxis"),
             min: 0,
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
             splitLine: { show: false },
           },
         ],
@@ -865,9 +831,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: hideConstantBits
-              ? "All FC02 bits were constant across this window."
-              : "No FC02 relay samples available in this window.",
+            text: hideConstantBits ? t("series.emptyRelaysConst") : t("series.emptyRelays"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -884,14 +848,14 @@ export class DashboardCharts {
     if (relays.mode === "stepped") {
       // Stacked stepped 0/1 tracks separated vertically by 1.35 units per bit
       const trackStep = 1.35;
-      const series = visibleBits.map(({ bit, entry }, idx) => {
+      const trackLabels = visibleBits.map(({ bit }) => translateFc02Label(bit));
+      const series = visibleBits.map(({ entry }, idx) => {
         const base = idx * trackStep;
         const shifted = entry.values.map((v) =>
           v === null || v === undefined ? null : base + (v ? 0.85 : 0.0)
         );
-        const displayName = bit.verified ? bit.label : `${bit.label} [?]`;
         return {
-          name: displayName,
+          name: trackLabels[idx],
           type: "line",
           step: "end",
           showSymbol: false,
@@ -900,10 +864,6 @@ export class DashboardCharts {
           _rawBase: base,
         };
       });
-
-      const trackLabels = visibleBits.map(({ bit }) =>
-        bit.verified ? bit.label : `${bit.label} [?]`
-      );
 
       chart.setOption(
         {
@@ -924,7 +884,9 @@ export class DashboardCharts {
                 const base = p.seriesIndex * trackStep;
                 const isOn = v - base > 0.4;
                 lines.push(
-                  `${p.marker}${escapeHtml(p.seriesName)}: <strong>${isOn ? "ON (1)" : "OFF (0)"}</strong>`
+                  `${p.marker}${escapeHtml(p.seriesName)}: <strong>${escapeHtml(
+                    isOn ? t("series.onVal") : t("series.offVal")
+                  )}</strong>`
                 );
               }
               return lines.join("<br>");
@@ -934,7 +896,7 @@ export class DashboardCharts {
           grid: { left: 12, right: 20, top: 14, bottom: 44, containLabel: true },
           xAxis: {
             type: "time",
-            axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+            axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
             splitLine: { show: false },
           },
           yAxis: {
@@ -945,7 +907,8 @@ export class DashboardCharts {
             axisLabel: {
               color: theme.muted,
               fontSize: 10,
-              width: 145,
+              margin: 8,
+              width: chart.getWidth() < 480 ? 115 : 190,
               overflow: "truncate",
               formatter: (val) => {
                 const idx = Math.round(val / trackStep);
@@ -963,7 +926,6 @@ export class DashboardCharts {
     }
 
     // Duty-cycle % bar chart for 7d / 30d / 90d / Season
-    // Fix #5: show sample_count alongside % and label clearly as "% of valid samples"
     const sampleCountsByTs = new Map();
     const bucketCounts = Array.isArray(telemetry.bucket_sample_counts)
       ? telemetry.bucket_sample_counts
@@ -974,12 +936,12 @@ export class DashboardCharts {
 
     const anyActiveLookup = new Map();
     const series = visibleBits.map(({ bit, entry }) => {
-      const displayName = bit.verified ? bit.label : `${bit.label} [?]`;
+      const displayName = translateFc02Label(bit);
       const mapByTs = new Map();
-      const data = tsMs.map((t, i) => {
-        mapByTs.set(t, Boolean(entry.any_active?.[i]));
+      const data = tsMs.map((ts, i) => {
+        mapByTs.set(ts, Boolean(entry.any_active?.[i]));
         const pct = entry.duty_pct[i];
-        return [t, pct === undefined ? null : pct];
+        return [ts, pct === undefined ? null : pct];
       });
       anyActiveLookup.set(displayName, mapByTs);
       return {
@@ -1006,16 +968,20 @@ export class DashboardCharts {
             const nSamples = sampleCountsByTs.get(tMs);
             const sampleHeader =
               nSamples !== null && nSamples !== undefined
-                ? ` <span style="opacity:0.75">(n=${nSamples} samples)</span>`
+                ? ` <span style="opacity:0.75">(${escapeHtml(
+                    `${nSamples} ${pluralize(nSamples, PLURALS.sample)}`
+                  )})</span>`
                 : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}</strong>${sampleHeader}`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
               const anyAct = anyActiveLookup.get(p.seriesName)?.get(tMs) === true;
-              const badge = anyAct ? " • any_active: YES" : "";
+              const badge = anyAct ? t("series.anyActiveBadge") : "";
               lines.push(
-                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1)}% of valid samples</strong>${badge}`
+                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${escapeHtml(
+                  t("series.pctValidSamples", { pct: formatNumber(v, 1) })
+                )}</strong>${escapeHtml(badge)}`
               );
             }
             return lines.join("<br>");
@@ -1029,16 +995,16 @@ export class DashboardCharts {
         grid: { left: 50, right: 20, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
           type: "value",
-          name: "% valid",
+          name: t("series.dutyAxis"),
           min: 0,
           max: 100,
           nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 0) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         dataZoom,
@@ -1051,7 +1017,7 @@ export class DashboardCharts {
   renderEnergy(energy, { tz = "UTC" } = {}) {
     const chart = this._ensure("energy", "chart-energy");
     if (!chart) return;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
     const buckets = energy.buckets || [];
 
@@ -1060,7 +1026,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: "No energy buckets available for this time window.",
+            text: t("series.emptyEnergy"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1096,6 +1062,8 @@ export class DashboardCharts {
     const standby = buckets.map((b) => Number(b.energy.standby_kwh.toFixed(3)));
     const coverage = buckets.map((b) => Number(b.coverage_pct.toFixed(1)));
 
+    const coverageSeriesName = `${t("series.coverage")} (%)`;
+
     chart.setOption(
       {
         animation: false,
@@ -1113,13 +1081,14 @@ export class DashboardCharts {
             const total = useVi ? b.energy.total_kwh_vi : b.energy.total_kwh_direct;
             const lines = [
               `<strong>${escapeHtml(labels[idx])}</strong>`,
-              `Total: <strong>${fmtNum(total, 3, "kWh")}</strong>`,
-              `Coverage: <strong>${fmtNum(b.coverage_pct, 1, "%")}</strong> (${fmtNum(b.valid_hours, 2, "h")}, gaps=${b.gap_capped_count})`,
+              `${escapeHtml(t("series.total"))}: <strong>${formatUnit(total, 3, "kWh")}</strong>`,
+              `${escapeHtml(t("series.coverage"))}: <strong>${formatUnit(b.coverage_pct, 1, "%")}</strong> (${formatUnit(b.valid_hours, 2, "h")})`,
+              `${escapeHtml(t("series.gaps"))}: <strong>${b.gap_capped_count}</strong>`,
             ];
             for (const p of params) {
-              if (p.seriesName === "Coverage %") continue;
+              if (p.seriesIndex === 5) continue;
               lines.push(
-                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(p.value, 3, "kWh")}</strong>`
+                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(p.value, 3, "kWh")}</strong>`
               );
             }
             return lines.join("<br>");
@@ -1141,27 +1110,33 @@ export class DashboardCharts {
             type: "value",
             name: "kWh",
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 2) },
             splitLine: { lineStyle: { color: theme.gridLine } },
           },
           {
             type: "value",
-            name: "Cov %",
+            name: t("series.covAxis"),
             min: 0,
             max: 100,
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 0) },
             splitLine: { show: false },
           },
         ],
         series: [
-          { name: `Compressor (${energy.model.toUpperCase()})`, type: "bar", stack: "kwh", itemStyle: { color: PALETTE.comp }, data: comp },
-          { name: "Fan", type: "bar", stack: "kwh", itemStyle: { color: PALETTE.fan }, data: fan },
-          { name: "Pump", type: "bar", stack: "kwh", itemStyle: { color: PALETTE.pump }, data: pump },
-          { name: "Heaters", type: "bar", stack: "kwh", itemStyle: { color: PALETTE.heaters }, data: heaters },
-          { name: "Standby", type: "bar", stack: "kwh", itemStyle: { color: PALETTE.standby }, data: standby },
           {
-            name: "Coverage %",
+            name: t("series.compressor", { model: energy.model.toUpperCase() }),
+            type: "bar",
+            stack: "kwh",
+            itemStyle: { color: PALETTE.comp },
+            data: comp,
+          },
+          { name: t("series.fan"), type: "bar", stack: "kwh", itemStyle: { color: PALETTE.fan }, data: fan },
+          { name: t("series.pump"), type: "bar", stack: "kwh", itemStyle: { color: PALETTE.pump }, data: pump },
+          { name: t("series.heaters"), type: "bar", stack: "kwh", itemStyle: { color: PALETTE.heaters }, data: heaters },
+          { name: t("series.standby"), type: "bar", stack: "kwh", itemStyle: { color: PALETTE.standby }, data: standby },
+          {
+            name: coverageSeriesName,
             type: "line",
             yAxisIndex: 1,
             showSymbol: buckets.length <= 45,
@@ -1178,7 +1153,7 @@ export class DashboardCharts {
   renderActivePowerVsOutdoor(profile, { tz = "UTC" } = {}) {
     const chart = this._ensure("activePower", "chart-active-power");
     if (!chart) return;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
     const points = profile?.active_power || [];
 
@@ -1187,7 +1162,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: "No steady active-heating buckets in this time window.",
+            text: t("series.emptyActivePower"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1204,7 +1179,10 @@ export class DashboardCharts {
     let minB1 = Infinity;
     let maxB1 = -Infinity;
     const data = points.map((p) => {
-      const b1 = p.avg_inlet_temp_c !== null && p.avg_inlet_temp_c !== undefined ? Number(p.avg_inlet_temp_c) : null;
+      const b1 =
+        p.avg_inlet_temp_c !== null && p.avg_inlet_temp_c !== undefined
+          ? Number(p.avg_inlet_temp_c)
+          : null;
       if (b1 !== null) {
         if (b1 < minB1) minB1 = b1;
         if (b1 > maxB1) maxB1 = b1;
@@ -1252,7 +1230,7 @@ export class DashboardCharts {
           top: 0,
           itemWidth: 10,
           itemHeight: 110,
-          text: ["B1 °C warm", "cold"],
+          text: [t("series.visualMapWarm"), t("series.visualMapCold")],
           textStyle: { color: theme.muted, fontSize: 10 },
           inRange: {
             color: ["#2563eb", "#06b6d4", "#f59e0b", "#ef4444"],
@@ -1270,35 +1248,35 @@ export class DashboardCharts {
             const m = param.data.meta;
             return [
               `<strong>${escapeHtml(m.label)}</strong>`,
-              `Total Power: <strong>${fmtNum(totalKw, 2, "kW")}</strong> (${modelLabel})`,
-              `Compressor: <strong>${fmtNum(m.compKw, 2, "kW")}</strong>`,
-              `Clean B3: <strong>${fmtNum(b3, 1, "°C")}</strong> • Return B1: <strong>${fmtNum(m.b1, 1, "°C")}</strong>`,
-              `Comp Speed: <strong>${fmtNum(m.rps, 1, "rps")}</strong> • Samples: <strong>n=${m.sampleCount}</strong>`,
+              `${escapeHtml(t("series.ttTotalPower"))}: <strong>${formatUnit(totalKw, 2, "kW")}</strong> (${modelLabel})`,
+              `${escapeHtml(t("series.ttCompressor"))}: <strong>${formatUnit(m.compKw, 2, "kW")}</strong>`,
+              `${escapeHtml(t("series.ttCleanB3"))}: <strong>${formatUnit(b3, 1, "°C")}</strong> • ${escapeHtml(t("series.ttReturnB1"))}: <strong>${formatUnit(m.b1, 1, "°C")}</strong>`,
+              `${escapeHtml(t("series.ttCompSpeed"))}: <strong>${formatUnit(m.rps, 1, "rps")}</strong> • ${escapeHtml(t("series.ttSamples"))}: <strong>${m.sampleCount} ${escapeHtml(pluralize(m.sampleCount, PLURALS.sample))}</strong>`,
             ].join("<br>");
           },
         },
-        grid: { left: 54, right: 24, top: 44, bottom: 48 },
+        grid: { left: 54, right: 24, top: 48, bottom: 48 },
         xAxis: {
           type: "value",
           scale: true,
-          name: "Clean Outdoor B3 (°C)",
+          name: t("series.cleanB3Axis"),
           nameLocation: "middle",
           nameGap: 28,
           nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         yAxis: {
           type: "value",
           min: 0,
-          name: "Active Power (kW)",
-          nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          name: t("series.activePowerAxis"),
+          nameTextStyle: { color: theme.muted, align: "left", padding: [0, 0, 0, -28] },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 2) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         series: [
           {
-            name: "Active Heating",
+            name: t("series.activeHeating"),
             type: "scatter",
             symbolSize: 8,
             itemStyle: { opacity: 0.85 },
@@ -1313,7 +1291,7 @@ export class DashboardCharts {
   renderDailyEnergySignature(profile, { tz = "UTC", metric = "total" } = {}) {
     const chart = this._ensure("dailySignature", "chart-daily-signature");
     if (!chart) return { fit: null, completeCount: 0, spreadC: 0 };
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
     const days = (profile?.daily_signature || []).filter(
       (d) => d.clean_outdoor_temp_c !== null && d.clean_outdoor_temp_c !== undefined
@@ -1324,7 +1302,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: "No daily energy & clean B3 records available yet.",
+            text: t("series.emptyDailySig"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1358,7 +1336,7 @@ export class DashboardCharts {
       const item = {
         value: [b3, yVal],
         meta: {
-          day: fmt.ymd(Date.parse(d.day_start)),
+          day: fmt.day(Date.parse(d.day_start)),
           totalKwh,
           compKwh,
           runH: Number(d.comp_run_hours || 0),
@@ -1391,35 +1369,35 @@ export class DashboardCharts {
 
     const series = [
       {
-        name: "0 defrosts",
+        name: t("series.defrost0"),
         type: "scatter",
         symbolSize: 10,
         itemStyle: { color: "#2563eb", opacity: 0.9 },
         data: buckets.d0,
       },
       {
-        name: "1–2 defrosts",
+        name: t("series.defrost12"),
         type: "scatter",
         symbolSize: 10,
         itemStyle: { color: "#06b6d4", opacity: 0.9 },
         data: buckets.d12,
       },
       {
-        name: "3–5 defrosts",
+        name: t("series.defrost35"),
         type: "scatter",
         symbolSize: 10,
         itemStyle: { color: "#f59e0b", opacity: 0.9 },
         data: buckets.d35,
       },
       {
-        name: "6+ defrosts",
+        name: t("series.defrost6p"),
         type: "scatter",
         symbolSize: 10,
         itemStyle: { color: "#ef4444", opacity: 0.9 },
         data: buckets.d6p,
       },
       {
-        name: "Partial (<80% cov)",
+        name: t("series.partialDay"),
         type: "scatter",
         symbolSize: 8,
         itemStyle: {
@@ -1433,7 +1411,7 @@ export class DashboardCharts {
 
     if (fit) {
       series.push({
-        name: "Linear fit",
+        name: t("series.linearFit"),
         type: "line",
         showSymbol: false,
         silent: true,
@@ -1462,11 +1440,11 @@ export class DashboardCharts {
             const m = param.data.meta;
             return [
               `<strong>${escapeHtml(m.day)}</strong> (${modelLabel})`,
-              `Total: <strong>${fmtNum(m.totalKwh, 2, "kWh")}</strong> • Comp: <strong>${fmtNum(m.compKwh, 2, "kWh")}</strong>`,
-              `Clean Avg B3: <strong>${fmtNum(b3, 1, "°C")}</strong>`,
-              `Comp Runtime: <strong>${fmtNum(m.runH, 2, "h")}</strong>`,
-              `Defrosts: <strong>${m.defrostCount}</strong> (${fmtNum(m.defrostMin, 1, "min")})`,
-              `Coverage: <strong>${fmtNum(m.covPct, 1, "%")}</strong>`,
+              `${escapeHtml(t("series.total"))}: <strong>${formatUnit(m.totalKwh, 2, "kWh")}</strong> • ${escapeHtml(t("series.ttCompressor"))}: <strong>${formatUnit(m.compKwh, 2, "kWh")}</strong>`,
+              `${escapeHtml(t("series.ttCleanB3"))}: <strong>${formatUnit(b3, 1, "°C")}</strong>`,
+              `${escapeHtml(t("series.ttRuntime"))}: <strong>${formatUnit(m.runH, 2, "h")}</strong>`,
+              `${escapeHtml(t("series.ttDefrosts"))}: <strong>${m.defrostCount} ${escapeHtml(pluralize(m.defrostCount, PLURALS.defrost))}</strong> (${formatUnit(m.defrostMin, 1, "min")})`,
+              `${escapeHtml(t("series.ttCoverage"))}: <strong>${formatUnit(m.covPct, 1, "%")}</strong>`,
             ].join("<br>");
           },
         },
@@ -1475,23 +1453,23 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 10 },
         },
-        grid: { left: 54, right: 24, top: 44, bottom: 48 },
+        grid: { left: 54, right: 24, top: 54, bottom: 48 },
         xAxis: {
           type: "value",
           scale: true,
-          name: "Clean Daily Avg B3 (°C)",
+          name: t("series.cleanDailyB3Axis"),
           nameLocation: "middle",
           nameGap: 28,
           nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         yAxis: {
           type: "value",
           min: 0,
-          name: useComp ? "Comp kWh / 1d" : "Total kWh / 1d",
-          nameTextStyle: { color: theme.muted },
-          axisLabel: { color: theme.muted },
+          name: useComp ? t("series.dailyCompAxis") : t("series.dailyTotalAxis"),
+          nameTextStyle: { color: theme.muted, align: "left", padding: [0, 0, 0, -28] },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         series,
@@ -1504,7 +1482,7 @@ export class DashboardCharts {
   renderFouling(fouling, { tz = "UTC" } = {}) {
     const chart = this._ensure("fouling", "chart-fouling");
     if (!chart) return;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
     const days = (fouling.days || []).map((d) => fmt.day(Date.parse(d)));
 
@@ -1513,7 +1491,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: "No steady-state heating days matched the fouling filter in this window.",
+            text: t("series.emptyFouling"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1531,7 +1509,7 @@ export class DashboardCharts {
     const series = bands.map((band, idx) => {
       const bandData = fouling.series?.[band.id] || { median_delta_t_c: [], sample_count: [] };
       return {
-        name: `${band.label} (${band.id})`,
+        name: formatFoulingBandLabel(band),
         type: "line",
         connectNulls: false,
         symbolSize: 6,
@@ -1542,7 +1520,7 @@ export class DashboardCharts {
     });
 
     series.push({
-      name: "Avg Outdoor (B3)",
+      name: t("series.avgOutdoor"),
       type: "line",
       yAxisIndex: 1,
       showSymbol: false,
@@ -1568,11 +1546,16 @@ export class DashboardCharts {
               const bSeries = fouling.series?.[band.id];
               const med = bSeries?.median_delta_t_c?.[idx];
               const cnt = bSeries?.sample_count?.[idx] ?? 0;
-              const medTxt = med !== null && med !== undefined ? `${fmtNum(med, 2, "°C")}` : "masked (< min)";
-              lines.push(`${escapeHtml(band.label)}: <strong>${medTxt}</strong> (n=${cnt})`);
+              const medTxt =
+                med !== null && med !== undefined
+                  ? formatUnit(med, 2, "°C")
+                  : t("series.maskedMin");
+              lines.push(
+                `${escapeHtml(formatFoulingBandLabel(band))}: <strong>${escapeHtml(medTxt)}</strong> (${cnt} ${escapeHtml(pluralize(cnt, PLURALS.sample))})`
+              );
             }
             const outT = fouling.avg_outdoor_temp_c?.[idx];
-            lines.push(`Outdoor (B3): <strong>${fmtNum(outT, 1, "°C")}</strong>`);
+            lines.push(`${escapeHtml(t("series.avgOutdoor"))}: <strong>${formatUnit(outT, 1, "°C")}</strong>`);
             return lines.join("<br>");
           },
         },
@@ -1590,16 +1573,16 @@ export class DashboardCharts {
         yAxis: [
           {
             type: "value",
-            name: "Median ΔT (°C)",
+            name: t("series.medianDeltaTAxis"),
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
             splitLine: { lineStyle: { color: theme.gridLine } },
           },
           {
             type: "value",
-            name: "Outdoor (°C)",
+            name: t("series.outdoorAxis"),
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
             splitLine: { show: false },
           },
         ],
@@ -1612,7 +1595,7 @@ export class DashboardCharts {
   renderDiagnostics(diag, { tz = "UTC" } = {}) {
     const chart = this._ensure("diagnostics", "chart-diagnostics");
     if (!chart) return;
-    const fmt = createTimeFormatter(tz);
+    const fmt = createLocaleTimeFormatter(tz);
     const theme = themeColors();
     const rows = diag.series || [];
 
@@ -1621,7 +1604,7 @@ export class DashboardCharts {
         {
           animation: false,
           title: {
-            text: "No poller diagnostic records in this window.",
+            text: t("series.emptyDiag"),
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1657,7 +1640,7 @@ export class DashboardCharts {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               const isMs = p.seriesIndex <= 1;
               lines.push(
-                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, isMs ? 0 : 0, isMs ? "ms" : "")}</strong>`
+                `${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(v, 0, isMs ? "ms" : "")}</strong>`
               );
             }
             return lines.join("<br>");
@@ -1671,7 +1654,7 @@ export class DashboardCharts {
         grid: { left: 56, right: 48, top: 52, bottom: 32 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: [
@@ -1680,24 +1663,24 @@ export class DashboardCharts {
             name: "ms",
             min: 0,
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 0) },
             splitLine: { lineStyle: { color: theme.gridLine } },
           },
           {
             type: "value",
-            name: "count",
+            name: t("series.countAxis"),
             min: 0,
             minInterval: 1,
             nameTextStyle: { color: theme.muted },
-            axisLabel: { color: theme.muted },
+            axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 0) },
             splitLine: { show: false },
           },
         ],
         series: [
-          { name: "Avg Latency", type: "line", showSymbol: false, itemStyle: { color: PALETTE.latencyAvg }, data: avgLat },
-          { name: "Max Latency", type: "line", showSymbol: false, lineStyle: { type: "dashed" }, itemStyle: { color: PALETTE.latencyMax }, data: maxLat },
-          { name: "Retries", type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.retries }, data: retries },
-          { name: "Failed Cycles", type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.failed }, data: failed },
+          { name: t("series.avgLatency"), type: "line", showSymbol: false, itemStyle: { color: PALETTE.latencyAvg }, data: avgLat },
+          { name: t("series.maxLatency"), type: "line", showSymbol: false, lineStyle: { type: "dashed" }, itemStyle: { color: PALETTE.latencyMax }, data: maxLat },
+          { name: t("series.retries"), type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.retries }, data: retries },
+          { name: t("series.failedCycles"), type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.failed }, data: failed },
         ],
       },
       { notMerge: true }
