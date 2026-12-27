@@ -658,7 +658,11 @@ async function refreshLive() {
     if (liveError && bannerMessage === liveError) hideBanner();
     liveError = null;
   } catch (err) {
-    if (!(err instanceof ApiError)) throw err;
+    // A rendering bug must not stop startup from loading history and polling.
+    if (!(err instanceof ApiError)) {
+      console.error(err);
+      return;
+    }
     renderLiveKpis(state.liveCache ? { ...state.liveCache, is_stale: true } : { has_data: false });
     liveError = () => t("banner.liveFailed", { status: statusLabel(err), detail: err.detail });
     showBanner(liveError, { isError: true });
