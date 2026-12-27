@@ -5,6 +5,9 @@
   --gap: 16px;
   --hot: #ba4808;
   --cold: #1369b3;
+  --series-dhw: #7c3aed;
+  --series-coil: #be185d;
+  --chart-inactive: #a9b4c2;
   --surface: #ffffff;
   --surface-alt: #f8fafc;
   --border: #dde3ec;
@@ -48,6 +51,9 @@
     --accent-soft: #1c3938;
     --hot: #ffa563;
     --cold: #78bdff;
+    --series-dhw: #c4a1ff;
+    --series-coil: #f472b6;
+    --chart-inactive: #566272;
     --ok: #4ade80;
     --ok-soft: rgba(74, 222, 128, 0.15);
     --warn: #fbbf24;

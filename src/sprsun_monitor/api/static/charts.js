@@ -22,12 +22,18 @@ import {
 
 const OVERVIEW_GROUP = "telemetry-group";
 
+/** Shared plot edges keep the connected time axes aligned; phones get tighter ones. */
+function overviewGrid(chart, top) {
+  const narrow = chart.getWidth() < 480;
+  return { left: narrow ? 40 : 54, right: narrow ? 40 : 56, top, bottom: 44 };
+}
+
 const PALETTE = {
-  outlet: "#ef4444",
-  inlet: "#3b82f6",
-  outdoor: "#0ea5e9",
-  dhw: "#f59e0b",
-  coil: "#8b5cf6",
+  get outlet() { return cssVar("--hot"); },
+  get inlet() { return cssVar("--cold"); },
+  get outdoor() { return cssVar("--accent"); },
+  get dhw() { return cssVar("--series-dhw"); },
+  get coil() { return cssVar("--series-coil"); },
   deltaT: "#10b981",
   bleed: "#d97706",
   dischargeGas: "#dc2626",
@@ -55,19 +61,54 @@ function isDarkMode() {
   return document.documentElement.dataset.theme !== "light";
 }
 
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
 function themeColors() {
-  const dark = isDarkMode();
   return {
-    text: dark ? "#e8eef8" : "#142033",
-    muted: dark ? "#98a8bf" : "#5a687d",
-    gridLine: dark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)",
-    tooltipBg: dark ? "rgba(15, 23, 42, 0.95)" : "rgba(255, 255, 255, 0.97)",
-    tooltipBorder: dark ? "#334155" : "#cbd5e1",
+    text: cssVar("--text"),
+    muted: cssVar("--text-muted"),
+    gridLine: cssVar("--border"),
+    tooltipBg: cssVar("--surface-alt"),
+    tooltipBorder: cssVar("--border"),
   };
 }
 
-function cssVar(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** Theme the parts ECharts would otherwise draw with its light defaults. */
+function applyChartChrome(option) {
+  const theme = themeColors();
+  const inactive = cssVar("--chart-inactive");
+  option.backgroundColor = "transparent";
+  option.textStyle = { fontFamily: getComputedStyle(document.body).fontFamily };
+  if (option.tooltip) option.tooltip.confine = true;
+  if (option.legend) {
+    Object.assign(option.legend, {
+      inactiveColor: inactive,
+      pageIconColor: theme.text,
+      pageIconInactiveColor: inactive,
+      pageTextStyle: { color: theme.muted },
+    });
+  }
+  for (const axis of [option.xAxis, option.yAxis].flat()) {
+    if (axis) axis.axisLine = { ...axis.axisLine, lineStyle: { color: theme.gridLine } };
+  }
+  for (const zoom of option.dataZoom || []) {
+    if (zoom.type !== "slider") continue;
+    Object.assign(zoom, {
+      brushSelect: false,
+      borderColor: theme.gridLine,
+      fillerColor: "rgba(127, 150, 170, 0.18)",
+      textStyle: { color: theme.muted, fontSize: 10 },
+      handleStyle: { color: cssVar("--surface"), borderColor: theme.muted },
+      moveHandleStyle: { color: theme.muted, opacity: 0.5 },
+      dataBackground: { lineStyle: { color: theme.muted }, areaStyle: { color: theme.gridLine } },
+      selectedDataBackground: {
+        lineStyle: { color: cssVar("--accent") },
+        areaStyle: { color: cssVar("--accent-soft") },
+      },
+    });
+  }
 }
 
 export function createTimeFormatter(tz) {
@@ -263,6 +304,7 @@ export class DashboardCharts {
     });
     this._seriesIds.set(chart, ids);
     if (option.legend) option.legend.selected = selected;
+    applyChartChrome(option);
     chart.setOption(option, { notMerge: true });
   }
 
@@ -334,7 +376,7 @@ export class DashboardCharts {
     }
   }
 
-  _buildOverviewDataZoom(preserveZoom) {
+  _buildOverviewDataZoom(preserveZoom, fmt) {
     const baseInside = {
       type: "inside",
       xAxisIndex: 0,
@@ -346,6 +388,7 @@ export class DashboardCharts {
       height: 18,
       bottom: 6,
       filterMode: "none",
+      labelFormatter: (value) => fmt.short(value),
     };
     if (preserveZoom && this._userZoom) {
       const { span } = this._userZoom;
@@ -397,7 +440,7 @@ export class DashboardCharts {
         })
       : [];
 
-    const dataZoom = this._buildOverviewDataZoom(preserveZoom);
+    const dataZoom = this._buildOverviewDataZoom(preserveZoom, fmt);
     const tempsChart = this._ensure("temps", "chart-temps", { overview: true });
     const deltaTChart = this._ensure("deltaT", "chart-delta-t", { overview: true });
     const powerChart = this._ensure("power", "chart-power", { overview: true });
@@ -532,7 +575,14 @@ export class DashboardCharts {
     const tsMs = (telemetry.ts || []).map((ts) => Date.parse(ts));
     const independentZoom = [
       { type: "inside", xAxisIndex: 0, filterMode: "none" },
-      { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, filterMode: "none" },
+      {
+        type: "slider",
+        xAxisIndex: 0,
+        height: 18,
+        bottom: 6,
+        filterMode: "none",
+        labelFormatter: (value) => fmt.short(value),
+      },
     ];
     // Redrawing the same data (theme, language, bit filter) keeps the reader's zoom.
     const zoom = this._relaysSource === telemetry && relaysChart.getOption()?.dataZoom?.[0];
@@ -660,12 +710,7 @@ export class DashboardCharts {
           top: 0,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: {
-          left: 48,
-          right: 36,
-          top: 48,
-          bottom: 44,
-        },
+        grid: overviewGrid(chart, 48),
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
@@ -741,12 +786,7 @@ export class DashboardCharts {
           selected: { [b8MinusB2Name]: false },
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: {
-          left: 48,
-          right: 36,
-          top: 40,
-          bottom: 44,
-        },
+        grid: overviewGrid(chart, 40),
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
@@ -899,7 +939,7 @@ export class DashboardCharts {
           selected: legendSelected,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
-        grid: { left: 54, right: 56, top: 52, bottom: 44 },
+        grid: overviewGrid(chart, 52),
         xAxis: {
           type: "time",
           axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
