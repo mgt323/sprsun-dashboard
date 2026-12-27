@@ -291,8 +291,16 @@ select {
 
 .control-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.4rem;
   margin-left: auto;
+}
+
+.control-group-lang .btn-seg {
+  padding: 0.36rem 0.52rem;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
 }
 
 button:focus-visible,
@@ -802,6 +810,30 @@ select:focus-visible {
 
   .control-actions {
     margin-left: 0;
+  }
+
+  .controls-bar {
+    gap: 0.45rem 0.55rem;
+  }
+
+  .btn-seg {
+    padding: 0.34rem 0.56rem;
+    font-size: 0.79rem;
+  }
+
+  .control-group-lang .btn-seg {
+    padding: 0.34rem 0.48rem;
+    font-size: 0.76rem;
+  }
+
+  .tab-btn {
+    padding: 0.5rem 0.68rem;
+    font-size: 0.84rem;
+  }
+
+  .act-pill {
+    font-size: 0.74rem;
+    padding: 0.25rem 0.58rem;
   }
 
   .input-dt {
