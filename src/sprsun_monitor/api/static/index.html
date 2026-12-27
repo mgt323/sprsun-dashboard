@@ -208,17 +208,36 @@
         <div class="chart-box chart-tall" id="chart-energy"></div>
       </div>
 
-      <div class="panel-card">
-        <div class="panel-header">
-          <div>
-            <h2>Energy Consumption vs. Outdoor Temperature</h2>
-            <p class="panel-note" id="energy-outdoor-note">Total electrical energy per bucket vs. average outdoor temperature (B3); linear fit uses buckets with ≥80% coverage</p>
+      <div class="energy-scatter-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <div>
+              <h2>Active Heating Power vs. Outdoor Temp</h2>
+              <p class="panel-note" id="active-power-note">Active heating buckets (15m/1h, defrost + 3 min soak excluded) • Color = Return B1 (°C)</p>
+            </div>
+            <div class="panel-tools">
+              <span class="badge" id="active-power-bucket-badge">15m</span>
+            </div>
           </div>
-          <div class="panel-tools">
-            <span class="badge is-hidden" id="energy-outdoor-slope"></span>
-          </div>
+          <div class="chart-box chart-scatter" id="chart-active-power"></div>
         </div>
-        <div class="chart-box chart-tall" id="chart-energy-outdoor"></div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <div>
+              <h2>Daily Energy Signature (1d)</h2>
+              <p class="panel-note" id="daily-sig-note">Local-day kWh vs. clean daily avg B3</p>
+            </div>
+            <div class="panel-tools">
+              <div class="control-group control-group-sm" role="group" aria-label="Daily signature metric" id="daily-sig-metric-group">
+                <button type="button" class="btn-seg is-active" data-sig-metric="total">Total kWh</button>
+                <button type="button" class="btn-seg" data-sig-metric="comp">Compressor kWh</button>
+              </div>
+              <span class="badge is-hidden" id="daily-sig-status"></span>
+            </div>
+          </div>
+          <div class="chart-box chart-scatter" id="chart-daily-signature"></div>
+        </div>
       </div>
     </section>
 

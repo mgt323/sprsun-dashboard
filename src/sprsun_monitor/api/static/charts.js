@@ -76,10 +76,17 @@ export function createTimeFormatter(tz) {
     month: "2-digit",
     day: "2-digit",
   });
+  const ymdFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
   return {
     short: (ms) => shortFmt.format(new Date(ms)),
     full: (ms) => fullFmt.format(new Date(ms)),
     day: (ms) => dayFmt.format(new Date(ms)),
+    ymd: (ms) => ymdFmt.format(new Date(ms)),
   };
 }
 
@@ -194,8 +201,8 @@ function fmtNum(val, decimals = 1, unit = "") {
   return `${Number(val).toFixed(decimals)}${unit ? ` ${unit}` : ""}`;
 }
 
-export function computeLinearFit(points) {
-  if (!Array.isArray(points) || points.length < 3) {
+export function computeLinearFit(points, { minPoints = 5, minSpread = 4.0 } = {}) {
+  if (!Array.isArray(points) || points.length < minPoints) {
     return null;
   }
   let minX = Infinity;
@@ -208,7 +215,7 @@ export function computeLinearFit(points) {
     sumX += x;
     sumY += y;
   }
-  if (maxX - minX < 1.0) {
+  if (maxX - minX < minSpread) {
     return null;
   }
   const n = points.length;
@@ -1168,21 +1175,19 @@ export class DashboardCharts {
     );
   }
 
-  renderEnergyVsOutdoor(energy, { tz = "UTC" } = {}) {
-    const chart = this._ensure("energyVsOutdoor", "chart-energy-outdoor");
-    if (!chart) return null;
+  renderActivePowerVsOutdoor(profile, { tz = "UTC" } = {}) {
+    const chart = this._ensure("activePower", "chart-active-power");
+    if (!chart) return;
     const fmt = createTimeFormatter(tz);
     const theme = themeColors();
-    const buckets = (energy.buckets || []).filter(
-      (b) => b.avg_outdoor_temp_c !== null && b.avg_outdoor_temp_c !== undefined
-    );
+    const points = profile?.active_power || [];
 
-    if (buckets.length === 0) {
+    if (points.length === 0) {
       chart.setOption(
         {
           animation: false,
           title: {
-            text: "No outdoor temperature and energy buckets available for this time window.",
+            text: "No steady active-heating buckets in this time window.",
             left: "center",
             top: "middle",
             textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
@@ -1193,59 +1198,236 @@ export class DashboardCharts {
         },
         { notMerge: true }
       );
-      return null;
+      return;
     }
 
-    const useVi = energy.model === "vi";
-    const isDaily = energy.bucket === "1d";
-    const bucketUnit = `kWh / ${energy.bucket || "bucket"}`;
-    const completeData = [];
-    const partialData = [];
-    const completePairs = [];
-
-    for (const b of buckets) {
-      const avgTemp = Number(b.avg_outdoor_temp_c);
-      const totalKwh = Number(useVi ? b.energy.total_kwh_vi : b.energy.total_kwh_direct);
-      const compKwh = Number(useVi ? b.energy.comp_kwh_vi : b.energy.comp_kwh_direct);
-      const auxKwh = Math.max(0, totalKwh - compKwh);
-      const validH = Number(b.valid_hours || 0);
-      const avgW = validH > 0 ? (totalKwh * 1000) / validH : null;
-      const runH = Number(b.compressor_run_hours || 0);
-      const covPct = Number(b.coverage_pct || 0);
-      const label = isDaily
-        ? fmt.day(Date.parse(b.bucket_start))
-        : fmt.short(Date.parse(b.bucket_start));
-      const point = {
-        value: [Number(avgTemp.toFixed(2)), Number(totalKwh.toFixed(3))],
-        meta: { label, compKwh, auxKwh, avgW, runH, covPct, validH },
+    let minB1 = Infinity;
+    let maxB1 = -Infinity;
+    const data = points.map((p) => {
+      const b1 = p.avg_inlet_temp_c !== null && p.avg_inlet_temp_c !== undefined ? Number(p.avg_inlet_temp_c) : null;
+      if (b1 !== null) {
+        if (b1 < minB1) minB1 = b1;
+        if (b1 > maxB1) maxB1 = b1;
+      }
+      return {
+        value: [
+          Number(p.clean_outdoor_temp_c),
+          Number(p.avg_total_kw),
+          b1 !== null ? b1 : 25,
+        ],
+        meta: {
+          label: fmt.short(Date.parse(p.bucket_start)),
+          compKw: Number(p.avg_comp_kw),
+          b1,
+          rps: p.avg_comp_speed_rps,
+          sampleCount: p.sample_count,
+        },
       };
-      if (covPct >= 80) {
-        completeData.push(point);
-        completePairs.push([avgTemp, totalKwh]);
+    });
+
+    if (!Number.isFinite(minB1) || !Number.isFinite(maxB1)) {
+      minB1 = 20;
+      maxB1 = 32;
+    } else if (maxB1 - minB1 < 2.0) {
+      const mid = (minB1 + maxB1) / 2;
+      minB1 = Math.floor(mid - 2);
+      maxB1 = Math.ceil(mid + 2);
+    } else {
+      minB1 = Math.floor(minB1);
+      maxB1 = Math.ceil(maxB1);
+    }
+
+    const modelLabel = (profile?.model || "vi").toUpperCase();
+    chart.setOption(
+      {
+        animation: false,
+        title: { show: false },
+        visualMap: {
+          type: "continuous",
+          dimension: 2,
+          min: minB1,
+          max: maxB1,
+          orient: "horizontal",
+          left: "center",
+          top: 0,
+          itemWidth: 10,
+          itemHeight: 110,
+          text: ["B1 °C warm", "cold"],
+          textStyle: { color: theme.muted, fontSize: 10 },
+          inRange: {
+            color: ["#2563eb", "#06b6d4", "#f59e0b", "#ef4444"],
+          },
+          calculable: false,
+        },
+        tooltip: {
+          trigger: "item",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (param) => {
+            if (!param || !param.data || !param.data.meta) return "";
+            const [b3, totalKw] = param.data.value;
+            const m = param.data.meta;
+            return [
+              `<strong>${escapeHtml(m.label)}</strong>`,
+              `Total Power: <strong>${fmtNum(totalKw, 2, "kW")}</strong> (${modelLabel})`,
+              `Compressor: <strong>${fmtNum(m.compKw, 2, "kW")}</strong>`,
+              `Clean B3: <strong>${fmtNum(b3, 1, "°C")}</strong> • Return B1: <strong>${fmtNum(m.b1, 1, "°C")}</strong>`,
+              `Comp Speed: <strong>${fmtNum(m.rps, 1, "rps")}</strong> • Samples: <strong>n=${m.sampleCount}</strong>`,
+            ].join("<br>");
+          },
+        },
+        grid: { left: 54, right: 24, top: 44, bottom: 48 },
+        xAxis: {
+          type: "value",
+          scale: true,
+          name: "Clean Outdoor B3 (°C)",
+          nameLocation: "middle",
+          nameGap: 28,
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        yAxis: {
+          type: "value",
+          min: 0,
+          name: "Active Power (kW)",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        series: [
+          {
+            name: "Active Heating",
+            type: "scatter",
+            symbolSize: 8,
+            itemStyle: { opacity: 0.85 },
+            data,
+          },
+        ],
+      },
+      { notMerge: true }
+    );
+  }
+
+  renderDailyEnergySignature(profile, { tz = "UTC", metric = "total" } = {}) {
+    const chart = this._ensure("dailySignature", "chart-daily-signature");
+    if (!chart) return { fit: null, completeCount: 0, spreadC: 0 };
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const days = (profile?.daily_signature || []).filter(
+      (d) => d.clean_outdoor_temp_c !== null && d.clean_outdoor_temp_c !== undefined
+    );
+
+    if (days.length === 0) {
+      chart.setOption(
+        {
+          animation: false,
+          title: {
+            text: "No daily energy & clean B3 records available yet.",
+            left: "center",
+            top: "middle",
+            textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+          },
+          xAxis: { type: "value", show: false },
+          yAxis: { type: "value", show: false },
+          series: [],
+        },
+        { notMerge: true }
+      );
+      return { fit: null, completeCount: 0, spreadC: 0 };
+    }
+
+    const useComp = metric === "comp";
+    const buckets = {
+      d0: [],
+      d12: [],
+      d35: [],
+      d6p: [],
+      partial: [],
+    };
+    const completePairs = [];
+    let minB3 = Infinity;
+    let maxB3 = -Infinity;
+
+    for (const d of days) {
+      const b3 = Number(d.clean_outdoor_temp_c);
+      const totalKwh = Number(d.total_kwh);
+      const compKwh = Number(d.comp_kwh);
+      const yVal = useComp ? compKwh : totalKwh;
+      const item = {
+        value: [b3, yVal],
+        meta: {
+          day: fmt.ymd(Date.parse(d.day_start)),
+          totalKwh,
+          compKwh,
+          runH: Number(d.comp_run_hours || 0),
+          defrostCount: Number(d.defrost_count || 0),
+          defrostMin: Number(d.defrost_minutes || 0),
+          covPct: Number(d.coverage_pct || 0),
+        },
+      };
+      if (d.is_complete) {
+        completePairs.push([b3, yVal]);
+        if (b3 < minB3) minB3 = b3;
+        if (b3 > maxB3) maxB3 = b3;
+        if (d.defrost_count === 0) {
+          buckets.d0.push(item);
+        } else if (d.defrost_count <= 2) {
+          buckets.d12.push(item);
+        } else if (d.defrost_count <= 5) {
+          buckets.d35.push(item);
+        } else {
+          buckets.d6p.push(item);
+        }
       } else {
-        partialData.push(point);
+        buckets.partial.push(item);
       }
     }
 
-    const fit = computeLinearFit(completePairs);
+    const completeCount = completePairs.length;
+    const spreadC = completeCount >= 2 ? maxB3 - minB3 : 0;
+    const fit = computeLinearFit(completePairs, { minPoints: 5, minSpread: 4.0 });
+
     const series = [
       {
-        name: "Complete (≥80% cov)",
+        name: "0 defrosts",
         type: "scatter",
-        symbolSize: 9,
-        itemStyle: { color: PALETTE.comp, opacity: 0.82 },
-        data: completeData,
+        symbolSize: 10,
+        itemStyle: { color: "#2563eb", opacity: 0.9 },
+        data: buckets.d0,
+      },
+      {
+        name: "1–2 defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#06b6d4", opacity: 0.9 },
+        data: buckets.d12,
+      },
+      {
+        name: "3–5 defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#f59e0b", opacity: 0.9 },
+        data: buckets.d35,
+      },
+      {
+        name: "6+ defrosts",
+        type: "scatter",
+        symbolSize: 10,
+        itemStyle: { color: "#ef4444", opacity: 0.9 },
+        data: buckets.d6p,
       },
       {
         name: "Partial (<80% cov)",
         type: "scatter",
-        symbolSize: 7,
+        symbolSize: 8,
         itemStyle: {
           color: "transparent",
           borderColor: PALETTE.standby,
           borderWidth: 1.8,
         },
-        data: partialData,
+        data: buckets.partial,
       },
     ];
 
@@ -1264,6 +1446,7 @@ export class DashboardCharts {
       });
     }
 
+    const modelLabel = (profile?.model || "vi").toUpperCase();
     chart.setOption(
       {
         animation: false,
@@ -1275,33 +1458,28 @@ export class DashboardCharts {
           textStyle: { color: theme.text, fontSize: 12 },
           formatter: (param) => {
             if (!param || !param.data || !param.data.meta) return "";
-            const [tempC, totalKwh] = param.data.value;
+            const [b3] = param.data.value;
             const m = param.data.meta;
-            const lines = [
-              `<strong>${escapeHtml(m.label)}</strong>`,
-              `Outdoor (B3): <strong>${fmtNum(tempC, 1, "°C")}</strong>`,
-              `Total: <strong>${fmtNum(totalKwh, 3, "kWh")}</strong> (${energy.model.toUpperCase()})`,
-              `Comp: <strong>${fmtNum(m.compKwh, 3, "kWh")}</strong> • Aux/Htr/Stby: <strong>${fmtNum(m.auxKwh, 3, "kWh")}</strong>`,
-            ];
-            if (m.avgW !== null) {
-              lines.push(`Avg power: <strong>${fmtNum(m.avgW, 0, "W")}</strong>`);
-            }
-            lines.push(
-              `Comp run: <strong>${fmtNum(m.runH, 2, "h")}</strong> • Coverage: <strong>${fmtNum(m.covPct, 1, "%")}</strong>`
-            );
-            return lines.join("<br>");
+            return [
+              `<strong>${escapeHtml(m.day)}</strong> (${modelLabel})`,
+              `Total: <strong>${fmtNum(m.totalKwh, 2, "kWh")}</strong> • Comp: <strong>${fmtNum(m.compKwh, 2, "kWh")}</strong>`,
+              `Clean Avg B3: <strong>${fmtNum(b3, 1, "°C")}</strong>`,
+              `Comp Runtime: <strong>${fmtNum(m.runH, 2, "h")}</strong>`,
+              `Defrosts: <strong>${m.defrostCount}</strong> (${fmtNum(m.defrostMin, 1, "min")})`,
+              `Coverage: <strong>${fmtNum(m.covPct, 1, "%")}</strong>`,
+            ].join("<br>");
           },
         },
         legend: {
           type: "scroll",
           top: 0,
-          textStyle: { color: theme.muted, fontSize: 11 },
+          textStyle: { color: theme.muted, fontSize: 10 },
         },
-        grid: { left: 56, right: 32, top: 48, bottom: 48 },
+        grid: { left: 54, right: 24, top: 44, bottom: 48 },
         xAxis: {
           type: "value",
           scale: true,
-          name: "Outdoor B3 (°C)",
+          name: "Clean Daily Avg B3 (°C)",
           nameLocation: "middle",
           nameGap: 28,
           nameTextStyle: { color: theme.muted },
@@ -1311,7 +1489,7 @@ export class DashboardCharts {
         yAxis: {
           type: "value",
           min: 0,
-          name: bucketUnit,
+          name: useComp ? "Comp kWh / 1d" : "Total kWh / 1d",
           nameTextStyle: { color: theme.muted },
           axisLabel: { color: theme.muted },
           splitLine: { lineStyle: { color: theme.gridLine } },
@@ -1320,7 +1498,7 @@ export class DashboardCharts {
       },
       { notMerge: true }
     );
-    return fit;
+    return { fit, completeCount, spreadC };
   }
 
   renderFouling(fouling, { tz = "UTC" } = {}) {

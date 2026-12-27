@@ -436,6 +436,17 @@ select:focus-visible {
   color: var(--text-muted);
 }
 
+.badge-fit-ok {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.control-group-sm .btn-seg {
+  padding: 0.24rem 0.55rem;
+  font-size: 0.74rem;
+}
+
 /* Tabs */
 .tabs {
   display: flex;
@@ -676,6 +687,21 @@ select:focus-visible {
   height: 340px;
 }
 
+.energy-scatter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.energy-scatter-grid .panel-card {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.chart-scatter {
+  height: 340px;
+}
+
 /* Summary mini stats */
 .summary-row {
   display: grid;
@@ -753,6 +779,12 @@ select:focus-visible {
 }
 
 /* Responsive Breakpoints */
+@media (max-width: 1023px) {
+  .energy-scatter-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 960px) {
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -785,6 +817,10 @@ select:focus-visible {
   }
 
   .chart-tall {
+    height: 300px;
+  }
+
+  .chart-scatter {
     height: 300px;
   }
 }

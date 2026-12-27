@@ -123,6 +123,10 @@ export class ApiClient {
     return this.get(slot, "/api/v1/energy", params);
   }
 
+  getEnergyTemperatureProfile(params = {}, slot = "energy-profile") {
+    return this.get(slot, "/api/v1/energy/temperature-profile", params);
+  }
+
   getFouling(params = {}) {
     return this.get("fouling", "/api/v1/fouling", params);
   }

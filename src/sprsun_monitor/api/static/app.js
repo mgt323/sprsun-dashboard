@@ -44,6 +44,8 @@ const state = {
   model: "vi",
   telemetryRes: "auto",
   energyBucket: "auto",
+  dailySigMetric: "total",
+  energyProfileCache: null,
   foulingMinSamples: 10,
   snapshotReason: "",
   showRefrigerant: false,
@@ -585,42 +587,84 @@ async function pollLiveAndTail() {
 
 /* ---------------- Energy, Fouling & Diagnostics Tabs ---------------- */
 
+function renderDailySignatureOnly() {
+  const profile = state.energyProfileCache;
+  if (!profile) return;
+  const { fit, completeCount, spreadC } = charts.renderDailyEnergySignature(profile, {
+    tz: state.tz,
+    metric: state.dailySigMetric,
+  });
+  const statusEl = $("daily-sig-status");
+  if (!statusEl) return;
+  statusEl.classList.remove("is-hidden", "badge-fit-ok");
+  if (fit !== null) {
+    const sign = fit.slope > 0 ? "+" : "";
+    statusEl.textContent = `Slope: ${sign}${fit.slope.toFixed(2)} kWh/°C • R² ${fit.r2.toFixed(2)}`;
+    statusEl.classList.add("badge-fit-ok");
+  } else {
+    statusEl.textContent = `Collecting baseline: ${completeCount}/5 complete days • ${spreadC.toFixed(1)}/4.0 °C spread (fit unlocks at ≥5d & ≥4 °C)`;
+  }
+}
+
+function renderEnergyProfileCharts(profile) {
+  state.energyProfileCache = profile;
+  const bucketBadge = $("active-power-bucket-badge");
+  if (bucketBadge) {
+    bucketBadge.textContent = `${profile.bucket_size} (${profile.active_power.length} pts)`;
+  }
+  const activeNote = $("active-power-note");
+  if (activeNote) {
+    activeNote.textContent = `Active heating buckets (${profile.bucket_size}, defrost + 3 min soak excluded) • Color = Return B1 (°C)`;
+  }
+  const dailyNote = $("daily-sig-note");
+  if (dailyNote) {
+    const expanded = Date.parse(profile.daily_start) < Date.parse(profile.start);
+    dailyNote.textContent = expanded
+      ? "Local-day kWh vs. clean daily avg B3 (last 30d window)"
+      : "Local-day kWh vs. clean daily avg B3";
+  }
+
+  charts.renderActivePowerVsOutdoor(profile, { tz: state.tz });
+  renderDailySignatureOnly();
+}
+
 async function fetchEnergyTab() {
-  const params = {
-    ...buildWindowParams(),
-    bucket: state.energyBucket,
-    model: state.model,
-  };
-  const energy = await api.getEnergy(params);
-  if (!energy) return;
+  const winParams = buildWindowParams();
+  const [energyRes, profileRes] = await Promise.allSettled([
+    api.getEnergy({ ...winParams, bucket: state.energyBucket, model: state.model }),
+    api.getEnergyTemperatureProfile({ ...winParams, model: state.model }),
+  ]);
 
-  const useVi = energy.model === "vi";
-  const tot = energy.totals;
-  const totalKwh = useVi ? tot.total_kwh_vi : tot.total_kwh_direct;
-  const compKwh = useVi ? tot.comp_kwh_vi : tot.comp_kwh_direct;
-  const auxKwh = tot.fan_kwh + tot.pump_kwh;
-  const heatStbyKwh =
-    tot.chassis_heater_kwh + tot.crank_heater_kwh + tot.backup_heater_kwh + tot.standby_kwh;
+  const energy = energyRes.status === "fulfilled" ? energyRes.value : null;
+  if (energy) {
+    const useVi = energy.model === "vi";
+    const tot = energy.totals;
+    const totalKwh = useVi ? tot.total_kwh_vi : tot.total_kwh_direct;
+    const compKwh = useVi ? tot.comp_kwh_vi : tot.comp_kwh_direct;
+    const auxKwh = tot.fan_kwh + tot.pump_kwh;
+    const heatStbyKwh =
+      tot.chassis_heater_kwh + tot.crank_heater_kwh + tot.backup_heater_kwh + tot.standby_kwh;
 
-  $("en-total").textContent = fmt(totalKwh, 2, "kWh");
-  $("en-comp").textContent = `${fmt(compKwh, 2, "kWh")} (${energy.model.toUpperCase()})`;
-  $("en-aux").textContent = fmt(auxKwh, 2, "kWh");
-  $("en-heat-stby").textContent = fmt(heatStbyKwh, 2, "kWh");
-  $("en-coverage").textContent = `${fmt(energy.coverage_pct, 1, "%")} (${fmt(energy.valid_hours, 1, "h")})`;
-  $("en-run-gaps").textContent = `${fmt(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} gaps`;
+    $("en-total").textContent = fmt(totalKwh, 2, "kWh");
+    $("en-comp").textContent = `${fmt(compKwh, 2, "kWh")} (${energy.model.toUpperCase()})`;
+    $("en-aux").textContent = fmt(auxKwh, 2, "kWh");
+    $("en-heat-stby").textContent = fmt(heatStbyKwh, 2, "kWh");
+    $("en-coverage").textContent = `${fmt(energy.coverage_pct, 1, "%")} (${fmt(energy.valid_hours, 1, "h")})`;
+    $("en-run-gaps").textContent = `${fmt(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} gaps`;
 
-  charts.renderEnergy(energy, { tz: state.tz });
-  const fit = charts.renderEnergyVsOutdoor(energy, { tz: state.tz });
-  const slopeBadge = $("energy-outdoor-slope");
-  if (slopeBadge) {
-    if (fit !== null) {
-      const sign = fit.slope > 0 ? "+" : "";
-      slopeBadge.textContent = `Slope: ${sign}${fit.slope.toFixed(2)} kWh/°C • R² ${fit.r2.toFixed(2)}`;
-      slopeBadge.classList.remove("is-hidden");
-    } else {
-      slopeBadge.textContent = "";
-      slopeBadge.classList.add("is-hidden");
-    }
+    charts.renderEnergy(energy, { tz: state.tz });
+  }
+
+  const profile = profileRes.status === "fulfilled" ? profileRes.value : null;
+  if (profile) {
+    renderEnergyProfileCharts(profile);
+  } else {
+    const statusEl = $("daily-sig-status");
+    if (statusEl) statusEl.classList.add("is-hidden");
+  }
+
+  if (energyRes.status === "rejected" && energyRes.reason instanceof ApiError) {
+    throw energyRes.reason;
   }
 }
 
@@ -834,6 +878,7 @@ async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("telemetry-tail");
   api.abort("diagnostics-relays");
   api.abort("energy");
+  api.abort("energy-profile");
   api.abort("fouling");
   api.abort("diagnostics");
   api.abort("snapshots");
@@ -1038,6 +1083,16 @@ function bindEvents() {
   $("energy-bucket-select")?.addEventListener("change", (e) => {
     state.energyBucket = e.target.value;
     if (state.activeTab === "energy") loadActiveTab();
+  });
+
+  $("daily-sig-metric-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sig-metric]");
+    if (!btn) return;
+    state.dailySigMetric = btn.dataset.sigMetric;
+    document.querySelectorAll("#daily-sig-metric-group .btn-seg").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.sigMetric === state.dailySigMetric);
+    });
+    renderDailySignatureOnly();
   });
 
   $("fouling-min-samples")?.addEventListener("change", (e) => {
