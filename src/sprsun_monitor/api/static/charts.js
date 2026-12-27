@@ -240,8 +240,30 @@ export class DashboardCharts {
       }
     });
     this._overviewConnected = false;
-    this._userZoom = null; // { startValue, endValue } when zoomed away from right edge
+    // { startValue, endValue } in the past, or { span } while following the latest sample.
+    this._userZoom = null;
     this._lastMaxTs = null;
+    this._legendChoices = new WeakMap(); // chart -> Map(series id -> selected)
+    this._seriesIds = new WeakMap(); // chart -> Map(series name -> series id)
+    this._relaysSource = null;
+  }
+
+  /**
+   * Full redraw that keeps the legend entries the user toggled. Choices are
+   * stored by series id, so they also survive translated series names.
+   */
+  _setOption(chart, option) {
+    const choices = this._legendChoices.get(chart);
+    const selected = { ...option.legend?.selected };
+    const ids = new Map();
+    (option.series || []).forEach((series, i) => {
+      series.id ??= `series-${i}`;
+      ids.set(series.name, series.id);
+      if (choices?.has(series.id)) selected[series.name] = choices.get(series.id);
+    });
+    this._seriesIds.set(chart, ids);
+    if (option.legend) option.legend.selected = selected;
+    chart.setOption(option, { notMerge: true });
   }
 
   _ensure(key, domId, { overview = false } = {}) {
@@ -254,6 +276,12 @@ export class DashboardCharts {
     }
     const chart = echarts.init(el, null, { renderer: "canvas" });
     this._ro.observe(el);
+    chart.on("legendselectchanged", ({ name, selected }) => {
+      const id = this._seriesIds.get(chart)?.get(name);
+      if (id === undefined) return;
+      const choices = this._legendChoices.get(chart) || new Map();
+      this._legendChoices.set(chart, choices.set(id, selected[name]));
+    });
     if (overview) {
       chart.group = OVERVIEW_GROUP;
       chart.on("datazoom", () => this._captureOverviewZoom(chart));
@@ -285,12 +313,12 @@ export class DashboardCharts {
       (endVal !== null && endVal >= this._lastMaxTs - 60_000);
     const atLeftEdge = typeof dz.start === "number" && dz.start <= 0.5;
 
-    if (!atRightEdge && startVal !== null && endVal !== null) {
-      this._userZoom = { startValue: startVal, endValue: endVal };
-    } else if (atLeftEdge && atRightEdge) {
+    if (startVal === null || endVal === null || (atLeftEdge && atRightEdge)) {
       this._userZoom = null;
+    } else if (atRightEdge) {
+      this._userZoom = { span: this._lastMaxTs - startVal };
     } else {
-      this._userZoom = null;
+      this._userZoom = { startValue: startVal, endValue: endVal };
     }
   }
 
@@ -320,10 +348,12 @@ export class DashboardCharts {
       filterMode: "none",
     };
     if (preserveZoom && this._userZoom) {
-      baseInside.startValue = this._userZoom.startValue;
-      baseInside.endValue = this._userZoom.endValue;
-      baseSlider.startValue = this._userZoom.startValue;
-      baseSlider.endValue = this._userZoom.endValue;
+      const { span } = this._userZoom;
+      const range = span === undefined
+        ? this._userZoom
+        : { startValue: this._lastMaxTs - span, endValue: this._lastMaxTs };
+      Object.assign(baseInside, range);
+      Object.assign(baseSlider, range);
     }
     return [baseInside, baseSlider];
   }
@@ -416,8 +446,7 @@ export class DashboardCharts {
       moderate: cssVar("--warn"),
       high: cssVar("--err"),
     };
-    chart.setOption(
-      {
+    this._setOption(chart, {
         backgroundColor: "transparent",
         animation: false,
         grid: { left: 34, right: 10, top: 10, bottom: 36 },
@@ -492,9 +521,7 @@ export class DashboardCharts {
             },
           },
         ],
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   renderRelays(telemetry, metadata, { hideConstantBits = false, tz = "UTC" } = {}) {
@@ -507,6 +534,12 @@ export class DashboardCharts {
       { type: "inside", xAxisIndex: 0, filterMode: "none" },
       { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, filterMode: "none" },
     ];
+    // Redrawing the same data (theme, language, bit filter) keeps the reader's zoom.
+    const zoom = this._relaysSource === telemetry && relaysChart.getOption()?.dataZoom?.[0];
+    if (zoom) {
+      for (const item of independentZoom) Object.assign(item, { start: zoom.start, end: zoom.end });
+    }
+    this._relaysSource = telemetry;
     this._renderRelaysChart(relaysChart, telemetry, tsMs, metadata, {
       hideConstantBits,
       dataZoom: independentZoom,
@@ -601,8 +634,7 @@ export class DashboardCharts {
       );
     }
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         tooltip: {
           trigger: "axis",
@@ -648,9 +680,7 @@ export class DashboardCharts {
         },
         dataZoom,
         series,
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   _renderDeltaTChart(chart, telemetry, tsMs, ctx) {
@@ -684,8 +714,7 @@ export class DashboardCharts {
       };
     }
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         tooltip: {
           trigger: "axis",
@@ -742,9 +771,7 @@ export class DashboardCharts {
             data: buildTimeSeriesData(tsMs, s.dhw_minus_outlet_c, gc),
           },
         ],
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   _renderPowerChart(chart, telemetry, tsMs, metaBySeriesKey, ctx) {
@@ -834,8 +861,7 @@ export class DashboardCharts {
       });
     }
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         tooltip: {
           trigger: "axis",
@@ -899,9 +925,7 @@ export class DashboardCharts {
         ],
         dataZoom,
         series,
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   _renderRelaysChart(chart, telemetry, tsMs, metadata, ctx) {
@@ -928,8 +952,7 @@ export class DashboardCharts {
     }
 
     if (visibleBits.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: hideConstantBits ? t("series.emptyRelaysConst") : t("series.emptyRelays"),
@@ -940,9 +963,7 @@ export class DashboardCharts {
           xAxis: { type: "time", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -950,12 +971,13 @@ export class DashboardCharts {
       // Stacked stepped 0/1 tracks separated vertically by 1.35 units per bit
       const trackStep = 1.35;
       const trackLabels = visibleBits.map(({ bit }) => translateFc02Label(bit));
-      const series = visibleBits.map(({ entry }, idx) => {
+      const series = visibleBits.map(({ bit, entry }, idx) => {
         const base = idx * trackStep;
         const shifted = entry.values.map((v) =>
           v === null || v === undefined ? null : base + (v ? 0.85 : 0.0)
         );
         return {
+          id: bit.key,
           name: trackLabels[idx],
           type: "line",
           step: "end",
@@ -966,8 +988,7 @@ export class DashboardCharts {
         };
       });
 
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: { show: false },
           tooltip: {
@@ -1020,9 +1041,7 @@ export class DashboardCharts {
           },
           dataZoom,
           series,
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -1046,6 +1065,7 @@ export class DashboardCharts {
       });
       anyActiveLookup.set(displayName, mapByTs);
       return {
+        id: bit.key,
         name: displayName,
         type: "bar",
         barMaxWidth: 18,
@@ -1053,8 +1073,7 @@ export class DashboardCharts {
       };
     });
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         tooltip: {
@@ -1110,9 +1129,7 @@ export class DashboardCharts {
         },
         dataZoom,
         series,
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   renderEnergy(energy, { tz = "UTC" } = {}) {
@@ -1123,8 +1140,7 @@ export class DashboardCharts {
     const buckets = energy.buckets || [];
 
     if (buckets.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: t("series.emptyEnergy"),
@@ -1135,9 +1151,7 @@ export class DashboardCharts {
           xAxis: { type: "category", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -1165,8 +1179,7 @@ export class DashboardCharts {
 
     const coverageSeriesName = `${t("series.coverage")} (%)`;
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         tooltip: {
@@ -1246,9 +1259,7 @@ export class DashboardCharts {
             data: coverage,
           },
         ],
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   renderActivePowerVsOutdoor(profile, { tz = "UTC" } = {}) {
@@ -1259,8 +1270,7 @@ export class DashboardCharts {
     const points = profile?.active_power || [];
 
     if (points.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: t("series.emptyActivePower"),
@@ -1271,9 +1281,7 @@ export class DashboardCharts {
           xAxis: { type: "value", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -1317,8 +1325,7 @@ export class DashboardCharts {
     }
 
     const modelLabel = (profile?.model || "vi").toUpperCase();
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         visualMap: {
@@ -1384,9 +1391,7 @@ export class DashboardCharts {
             data,
           },
         ],
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   renderDailyEnergySignature(profile, { tz = "UTC", metric = "total" } = {}) {
@@ -1399,8 +1404,7 @@ export class DashboardCharts {
     );
 
     if (days.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: t("series.emptyDailySig"),
@@ -1411,9 +1415,7 @@ export class DashboardCharts {
           xAxis: { type: "value", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return { fit: null, completeCount: 0, spreadC: 0 };
     }
 
@@ -1526,8 +1528,7 @@ export class DashboardCharts {
     }
 
     const modelLabel = (profile?.model || "vi").toUpperCase();
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         tooltip: {
@@ -1574,9 +1575,7 @@ export class DashboardCharts {
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
         series,
-      },
-      { notMerge: true }
-    );
+      });
     return { fit, completeCount, spreadC };
   }
 
@@ -1588,8 +1587,7 @@ export class DashboardCharts {
     const days = (fouling.days || []).map((d) => fmt.day(Date.parse(d)));
 
     if (days.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: t("series.emptyFouling"),
@@ -1600,9 +1598,7 @@ export class DashboardCharts {
           xAxis: { type: "category", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -1630,8 +1626,7 @@ export class DashboardCharts {
       data: fouling.avg_outdoor_temp_c || [],
     });
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         tooltip: {
@@ -1688,9 +1683,7 @@ export class DashboardCharts {
           },
         ],
         series,
-      },
-      { notMerge: true }
-    );
+      });
   }
 
   renderDiagnostics(diag, { tz = "UTC" } = {}) {
@@ -1701,8 +1694,7 @@ export class DashboardCharts {
     const rows = diag.series || [];
 
     if (rows.length === 0) {
-      chart.setOption(
-        {
+      this._setOption(chart, {
           animation: false,
           title: {
             text: t("series.emptyDiag"),
@@ -1713,9 +1705,7 @@ export class DashboardCharts {
           xAxis: { type: "time", show: false },
           yAxis: { type: "value", show: false },
           series: [],
-        },
-        { notMerge: true }
-      );
+        });
       return;
     }
 
@@ -1724,8 +1714,7 @@ export class DashboardCharts {
     const retries = rows.map((r) => [Date.parse(r.bucket_start), r.recovered_retries]);
     const failed = rows.map((r) => [Date.parse(r.bucket_start), r.fast_failed]);
 
-    chart.setOption(
-      {
+    this._setOption(chart, {
         animation: false,
         title: { show: false },
         tooltip: {
@@ -1783,8 +1772,6 @@ export class DashboardCharts {
           { name: t("series.retries"), type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.retries }, data: retries },
           { name: t("series.failedCycles"), type: "bar", yAxisIndex: 1, barMaxWidth: 14, itemStyle: { color: PALETTE.failed }, data: failed },
         ],
-      },
-      { notMerge: true }
-    );
+      });
   }
 }
