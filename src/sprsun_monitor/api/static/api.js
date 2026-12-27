@@ -115,6 +115,14 @@ export class ApiClient {
     return this.get("live", "/api/v1/live", { model });
   }
 
+  getWeatherForecast({ tz } = {}) {
+    return this.get("weather-forecast", "/api/v1/weather", {
+      include_forecast: true,
+      forecast_hours: 48,
+      tz,
+    });
+  }
+
   getTelemetry(params = {}, slot = "telemetry") {
     return this.get(slot, "/api/v1/telemetry", params);
   }

@@ -10,7 +10,7 @@
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
 import { createSchematic } from "/static/schematic.js";
-import { initWidgetDetails, renderEfficiency, renderWeather } from "/static/widgets.js";
+import { initWidgetDetails, renderEfficiency, renderForecast, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
   applyDomTranslations,
@@ -39,6 +39,7 @@ const PRESET_MS = {
   season: 180 * 86400 * 1000,
 };
 
+const FORECAST_RETRY_MS = 5 * 60_000;
 const TAIL_RESYNC_GAP_MS = 10 * 60 * 1000;
 const TODAY_ENERGY_REFRESH_MS = 5 * 60 * 1000;
 const RAW_MAX_SPAN_MS = 48 * 3600 * 1000;
@@ -84,6 +85,8 @@ const state = {
   lastLiveTs: null,
   lastTodayEnergyWallMs: 0,
   pollTimerId: null,
+  // Hourly outlook with its own cadence, independent of the history range.
+  forecast: { rows: null, failed: false, attemptMs: 0 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -661,6 +664,37 @@ async function refreshLive() {
   }
 }
 
+function renderForecastPanel() {
+  // ECharts needs a visible container; other tabs redraw it on return.
+  if (state.activeTab !== "overview") return;
+  const weather = state.metadata?.weather;
+  const rows = renderForecast({
+    rows: state.forecast.rows,
+    failed: state.forecast.failed,
+    configured: weather?.location_configured !== false,
+    refreshMs: (weather?.poll_interval_s || 3600) * 1000,
+  }, state.tz);
+  charts.renderForecast(rows, { tz: state.tz });
+}
+
+async function refreshForecast({ force = false } = {}) {
+  const interval = state.forecast.failed
+    ? FORECAST_RETRY_MS
+    : (state.metadata?.weather?.poll_interval_s || 3600) * 1000;
+  if (!force && (state.paused || Date.now() - state.forecast.attemptMs < interval)) return;
+  state.forecast.attemptMs = Date.now();
+  try {
+    const res = await api.getWeatherForecast({ tz: state.tz });
+    if (!res) return; // Superseded
+    state.forecast.rows = res.forecast;
+    state.forecast.failed = false;
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    state.forecast.failed = true; // Keep the last good outlook and say so.
+  }
+  renderForecastPanel();
+}
+
 // Temperatures and actuators do not depend on the compressor power model.
 function withoutModelValues(live) {
   if (!live?.has_data) return live;
@@ -675,6 +709,7 @@ function withoutModelValues(live) {
 }
 
 async function pollLiveAndTail() {
+  refreshForecast();
   await refreshLive();
 
   if (
@@ -1095,6 +1130,7 @@ async function fetchDiagnosticsTab() {
 
 function rerenderActiveTabFromCache() {
   const fmtTime = createLocaleTimeFormatter(state.tz);
+  renderForecastPanel();
   if (state.activeTab === "overview" && state.telemetryCache) {
     updateOverviewBadges(state.telemetryCache);
     charts.renderOverview(state.telemetryCache, state.metadata, {
@@ -1194,6 +1230,7 @@ function setActiveTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.hidden = panel.id !== `panel-${tab}`;
   });
+  renderForecastPanel();
   loadActiveTab({ resetZoom: false }).then(() => {
     requestAnimationFrame(() => charts.resizeAll());
   });
@@ -1299,6 +1336,7 @@ function bindEvents() {
 
   $("refresh-btn")?.addEventListener("click", () => {
     refreshLive();
+    refreshForecast({ force: true });
     fetchTodayEnergy();
     loadActiveTab({ resetZoom: false });
   });
@@ -1454,6 +1492,8 @@ async function bootstrap() {
   }
 
   renderCopWidget();
+  renderForecastPanel();
+  refreshForecast({ force: true });
   await refreshLive();
 
   fetchTodayEnergy();

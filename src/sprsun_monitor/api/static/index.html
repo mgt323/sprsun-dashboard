@@ -257,16 +257,28 @@
               <div><dt data-i18n="wx.probe">Czujnik B3</dt><dd id="weather-b3">—</dd></div>
               <div><dt data-i18n="wx.frost">Ryzyko szronu</dt><dd id="weather-risk">—</dd></div>
             </dl>
+            <p id="forecast-summary" hidden></p>
             <details class="widget-detail" open>
-              <summary data-i18n="wx.more">Warunki zewnętrzne</summary>
+              <summary data-i18n="wx.more">Warunki i prognoza</summary>
               <dl class="metrics conditions">
                 <div><dt data-i18n="wx.humidity">Wilgotność</dt><dd id="weather-rh">—</dd></div>
                 <div><dt data-i18n="wx.dew">Punkt rosy</dt><dd id="weather-dew">—</dd></div>
                 <div><dt data-i18n="wx.wind">Wiatr</dt><dd id="weather-wind">—</dd></div>
                 <div><dt data-i18n="wx.solar">Promieniowanie</dt><dd id="weather-sun">—</dd></div>
               </dl>
+              <section class="forecast" aria-labelledby="forecast-title">
+                <h3 id="forecast-title" data-i18n="wx.forecast">Prognoza 48 h</h3>
+                <p id="forecast-status" role="status" hidden></p>
+                <div id="chart-forecast" class="forecast-chart" role="img" data-i18n-aria-label="wx.forecastAria" hidden></div>
+                <p class="forecast-legend">
+                  <span data-i18n="wx.frost">Ryzyko szronu</span>
+                  <span data-level="none" data-i18n="wx.none">Brak</span>
+                  <span data-level="low" data-i18n="wx.low">Niskie</span>
+                  <span data-level="moderate" data-i18n="wx.moderate">Umiarkowane</span>
+                  <span data-level="high" data-i18n="wx.high">Wysokie</span>
+                </p>
+              </section>
             </details>
-            <div id="forecast-preview" hidden></div>
           </article>
         </div>
       </div>

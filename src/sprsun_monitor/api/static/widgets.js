@@ -50,20 +50,47 @@ export function renderWeather(weather, b3, { model, loading = false } = {}) {
   risk.textContent = risk.dataset.level ? t(`wx.${level}`) : "—";
 }
 
-// Step 2 supplies /weather.forecast rows; there is no separate timer or fetch here.
-export function renderForecast(rows = [], tz = "Europe/Warsaw") {
-  const preview = document.getElementById("forecast-preview");
-  preview.hidden = !rows.length;
-  preview.replaceChildren();
-  if (!rows.length) return;
-  const label = document.createElement("span");
-  label.textContent = t("wx.forecast");
-  preview.append(label);
-  for (const row of rows) {
-    const point = document.createElement("span");
-    point.dataset.level = row.frost_risk;
-    const time = formatShortDateTime(Date.parse(row.ts), tz);
-    point.title = `${time} · ${formatUnit(row.temperature_2m, 1, "°C")} · ${t(`wx.${row.frost_risk}`)}`;
-    preview.append(point);
+const HOUR_MS = 3_600_000;
+
+/** Text state of the 48 h outlook. Returns the upcoming rows worth drawing. */
+export function renderForecast({ rows, failed, configured, refreshMs }, tz) {
+  const upcoming = (rows ?? []).filter((row) => Date.parse(row.ts) > Date.now() - HOUR_MS);
+  const fetchedMs = Math.max(0, ...upcoming.map((row) => Date.parse(row.fetched_at) || 0));
+  const fetched = () => formatShortDateTime(fetchedMs, tz);
+
+  let note = "";
+  if (!upcoming.length) {
+    if (!configured) note = t("wx.unconfigured");
+    else if (failed) note = t("wx.forecastFailed");
+    else note = t(rows ? "wx.forecastEmpty" : "wx.forecastLoading");
+  } else if (failed) {
+    note = t("wx.forecastKept", { time: fetched() });
+  } else if (fetchedMs && Date.now() - fetchedMs > 3 * refreshMs) {
+    note = t("wx.forecastOld", { time: fetched() });
+  } else if (upcoming.length < 47) {
+    note = t("wx.forecastPartial", { hours: upcoming.length });
   }
+  const status = document.getElementById("forecast-status");
+  status.hidden = !note;
+  status.textContent = note;
+
+  const summary = document.getElementById("forecast-summary");
+  summary.hidden = !upcoming.length;
+  if (!upcoming.length) return upcoming;
+  const temps = upcoming.map((row) => row.temperature_2m).filter((value) => value != null);
+  const peak = Math.max(...upcoming.map((row) => frostLevels.indexOf(row.frost_risk)));
+  const first = upcoming.find((row) => frostLevels.indexOf(row.frost_risk) === peak);
+  const outlook = t("wx.outlook", {
+    hours: upcoming.length,
+    min: formatUnit(temps.length ? Math.min(...temps) : null, 1, "°C"),
+    max: formatUnit(temps.length ? Math.max(...temps) : null, 1, "°C"),
+  });
+  const frost = peak > 0
+    ? t("wx.frostPeak", {
+      level: t(`wx.${frostLevels[peak]}`),
+      time: formatShortDateTime(Date.parse(first.ts), tz),
+    })
+    : t("wx.frostNone");
+  summary.textContent = `${outlook} · ${frost}`;
+  return upcoming;
 }

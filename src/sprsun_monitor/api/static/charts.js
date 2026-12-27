@@ -66,6 +66,10 @@ function themeColors() {
   };
 }
 
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
 export function createTimeFormatter(tz) {
   return createLocaleTimeFormatter(tz);
 }
@@ -394,6 +398,103 @@ export class DashboardCharts {
         theme,
       });
     }
+  }
+
+  /** Hourly temperature line above a frost-risk strip. */
+  renderForecast(rows, { tz = "UTC" } = {}) {
+    const el = document.getElementById("chart-forecast");
+    el.hidden = !rows.length;
+    if (!rows.length) return;
+    const chart = this._ensure("forecast", "chart-forecast");
+    const fmt = createLocaleTimeFormatter(tz);
+    const theme = themeColors();
+    const tsMs = rows.map((row) => Date.parse(row.ts));
+    const gaps = tsMs.map((ms, i) => i > 0 && ms - tsMs[i - 1] > 1.5 * 3_600_000);
+    const riskColor = {
+      none: cssVar("--ok"),
+      low: cssVar("--cold"),
+      moderate: cssVar("--warn"),
+      high: cssVar("--err"),
+    };
+    chart.setOption(
+      {
+        backgroundColor: "transparent",
+        animation: false,
+        grid: { left: 34, right: 10, top: 10, bottom: 36 },
+        tooltip: {
+          trigger: "axis",
+          confine: true,
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (items) => {
+            const i = tsMs.indexOf(items[0]?.value?.[0]);
+            if (i < 0) return "";
+            const row = rows[i];
+            return [
+              `<b>${fmt.short(tsMs[i])}</b>`,
+              formatUnit(row.temperature_2m, 1, "°C"),
+              `${t("wx.humidity")}: ${formatUnit(row.relative_humidity_2m, 0, "%")}`,
+              `${t("wx.dew")}: ${formatUnit(row.dew_point_2m, 1, "°C")}`,
+              `${t("wx.frost")}: ${t(`wx.${row.frost_risk}`)}`,
+            ].join("<br>");
+          },
+        },
+        xAxis: {
+          type: "time",
+          min: tsMs[0],
+          max: tsMs[tsMs.length - 1] + 3_600_000,
+          axisLabel: {
+            color: theme.muted,
+            fontSize: 10,
+            margin: 16,
+            hideOverlap: true,
+            formatter: (ms) => (fmt.time(ms).startsWith("00:00") ? fmt.day(ms) : fmt.time(ms)),
+          },
+          axisLine: { lineStyle: { color: theme.gridLine } },
+          splitLine: { show: false },
+        },
+        yAxis: [
+          {
+            type: "value",
+            scale: true,
+            splitNumber: 3,
+            axisLabel: { color: theme.muted, fontSize: 10, formatter: (v) => `${formatAxisNumber(v)}°` },
+            splitLine: { lineStyle: { color: theme.gridLine } },
+          },
+          { type: "value", show: false },
+        ],
+        series: [
+          {
+            type: "line",
+            showSymbol: false,
+            color: cssVar("--accent"),
+            data: buildTimeSeriesData(tsMs, rows.map((row) => row.temperature_2m), gaps),
+          },
+          {
+            type: "custom",
+            yAxisIndex: 1,
+            encode: { x: [0, 1], y: 2 },
+            data: tsMs.map((ms, i) => [ms, ms + 3_600_000, 0, i]),
+            renderItem: (params, api) => {
+              const x0 = api.coord([api.value(0), 0])[0];
+              const x1 = api.coord([api.value(1), 0])[0];
+              return {
+                type: "rect",
+                shape: {
+                  x: x0,
+                  y: params.coordSys.y + params.coordSys.height + 4,
+                  width: Math.max(1, x1 - x0 - 1),
+                  height: 8,
+                },
+                style: { fill: riskColor[rows[api.value(3)].frost_risk] ?? theme.muted },
+              };
+            },
+          },
+        ],
+      },
+      { notMerge: true }
+    );
   }
 
   renderRelays(telemetry, metadata, { hideConstantBits = false, tz = "UTC" } = {}) {
