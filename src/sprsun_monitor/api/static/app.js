@@ -378,7 +378,7 @@ function renderLiveKpis(live) {
       const note = document.createElement("span");
       note.className = "kpi-soak-note";
       note.textContent = t("kpi.defrostSoak");
-      b3Sub.append(note, ` • ${coilText}`);
+      b3Sub.append(note, ` · ${coilText}`);
     } else {
       b3Sub.textContent = coilText;
     }
@@ -1023,7 +1023,7 @@ function renderCalibrationTable(cal, fmtTime) {
     metaEl.textContent = t("diag.calMetaFmt", {
       name: cal.name,
       updated,
-      notes: cal.notes ? ` • ${cal.notes}` : "",
+      notes: cal.notes ? ` · ${cal.notes}` : "",
     });
   }
   const pairs = [

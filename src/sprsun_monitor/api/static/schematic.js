@@ -14,7 +14,7 @@ const wide = {
 const narrow = {
   viewBox: "0 0 340 764",
   unit: "22 60", circulator: "258 84", tank: "164 266", home: "100 572",
-  supply: "258 43", inlet: "32 307",
+  supply: "258 43", inlet: "30 278",
   feed: "M202 84H302Q318 84 318 100V185Q318 201 302 201H64Q48 201 48 217V314Q48 330 64 330H164",
   distribution: "M292 370H302Q318 370 318 386V494Q318 510 302 510H76Q60 510 60 526V620Q60 636 76 636H100",
   return: "M100 690H28Q12 690 12 674V214Q12 198 28 198H34V188",
@@ -42,7 +42,15 @@ export function createSchematic(root) {
       arrow.setAttribute("transform", layout.arrows[i]);
     });
   }
-  new ResizeObserver(([entry]) => resize(entry.contentRect.width)).observe(root);
+  let rafId = 0;
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      resize(width);
+    });
+  }).observe(root);
   const set = (id, value) => { byId(id).textContent = value; };
 
   return function render(live, paused) {

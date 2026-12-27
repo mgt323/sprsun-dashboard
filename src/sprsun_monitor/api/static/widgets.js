@@ -3,6 +3,16 @@ import { formatNumber, formatShortDateTime, formatUnit, t } from "/static/i18n.j
 const set = (id, text) => { document.getElementById(id).textContent = text; };
 const frostLevels = ["none", "low", "moderate", "high"];
 
+function formatWeatherModel(raw) {
+  if (!raw) return "Open-Meteo";
+  const key = String(raw).toLowerCase();
+  if (key.startsWith("icon")) return "Open-Meteo · ICON";
+  if (key.startsWith("ecmwf")) return "Open-Meteo · ECMWF";
+  if (key.startsWith("gfs")) return "Open-Meteo · GFS";
+  if (key.startsWith("best_match")) return "Open-Meteo";
+  return `Open-Meteo · ${String(raw).replaceAll("_", " ")}`;
+}
+
 // Preserve the user's expanded sections on refresh and PL/EN changes.
 export function initWidgetDetails() {
   const mobile = window.matchMedia("(max-width: 720px)");
@@ -26,7 +36,7 @@ export function renderEfficiency(cop, estimation, todayScop) {
   // Clamp the bar, not the numeric estimate: values above 100% are diagnostic.
   const fill = document.getElementById("ratio-fill");
   fill.parentElement.hidden = ratio == null;
-  fill.style.width = `${Math.max(0, Math.min(1, ratio ?? 0)) * 100}%`;
+  fill.style.transform = `scaleX(${Math.max(0, Math.min(1, ratio ?? 0))})`;
   set("cop-assumptions", t("cop.assumptions", {
     flow: formatUnit(estimation?.estimated_flow_lpm, 1, "l/min"),
     capacity: formatUnit(estimation?.glycol_heat_cap_wh_per_l_k, 2, "Wh/(l·K)"),
@@ -37,7 +47,7 @@ export function renderWeather(weather, b3, { model, loading = false } = {}) {
   const status = document.getElementById("weather-status");
   status.hidden = loading || Boolean(weather && !weather.is_stale);
   status.textContent = status.hidden ? "" : t(weather ? "wx.stale" : "wx.missing");
-  set("weather-source", weather?.model ?? model ?? "");
+  set("weather-source", formatWeatherModel(weather?.model ?? model));
   set("weather-air", formatUnit(weather?.temperature_2m, 1, "°C"));
   set("weather-b3", formatUnit(b3, 1, "°C"));
   set("weather-rh", formatUnit(weather?.relative_humidity_2m, 0, "%"));
