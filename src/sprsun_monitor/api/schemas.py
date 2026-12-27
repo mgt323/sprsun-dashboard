@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from sprsun_monitor.config import FoulingBand
+from sprsun_monitor.energy.cop import FrostRiskLevel, LiveCopSnapshot
 from sprsun_monitor.energy.models import ComponentPower, EnergySummary, PowerCalibration
 from sprsun_monitor.energy.state import OperatingState
 from sprsun_monitor.registers.schema import DeviceMetadata
@@ -52,6 +53,22 @@ class Fc02BitMetadataItem(BaseModel):
     verified: bool
 
 
+class CopEstimationMetadata(BaseModel):
+    """Configured hydraulic COP estimation assumptions exposed to UI clients."""
+
+    is_estimated: Literal[True] = True
+    estimated_flow_lpm: float
+    glycol_heat_cap_wh_per_l_k: float
+
+
+class WeatherMetadata(BaseModel):
+    """Configured Open-Meteo weather summary exposed to UI clients."""
+
+    model: str
+    location_configured: bool
+    poll_interval_s: int
+
+
 class MetadataResponse(BaseModel):
     """Static device, register, FC02 bit, and display metadata from `GET /api/v1/metadata`."""
 
@@ -61,6 +78,45 @@ class MetadataResponse(BaseModel):
     fouling_bands_kw: list[FoulingBand]
     registers: list[RegisterMetadataItem]
     fc02_bits: list[Fc02BitMetadataItem]
+    cop_estimation: CopEstimationMetadata
+    weather: WeatherMetadata
+
+
+class WeatherHourlyItem(BaseModel):
+    """One hourly Open-Meteo observation or forecast point with frost-risk tier."""
+
+    ts: datetime
+    temperature_2m: float | None = None
+    relative_humidity_2m: float | None = None
+    dew_point_2m: float | None = None
+    cloud_cover: float | None = None
+    wind_speed_10m: float | None = None
+    precipitation: float | None = None
+    weather_code: int | None = None
+    shortwave_radiation: float | None = None
+    direct_radiation: float | None = None
+    diffuse_radiation: float | None = None
+    surface_pressure: float | None = None
+    frost_risk: FrostRiskLevel
+    model: str
+    fetched_at: datetime | None = None
+
+
+class CurrentWeatherSnapshot(WeatherHourlyItem):
+    """Nearest hourly weather observation (`ts <= now_utc`) with staleness indicator."""
+
+    is_stale: bool
+
+
+class WeatherResponse(BaseModel):
+    """Combined current, historical, and forecast response from `GET /api/v1/weather`."""
+
+    start: datetime
+    end: datetime
+    tz: str
+    current: CurrentWeatherSnapshot | None = None
+    history: list[WeatherHourlyItem] = Field(default_factory=list)
+    forecast: list[WeatherHourlyItem] = Field(default_factory=list)
 
 
 class LiveTemperatures(BaseModel):
@@ -117,6 +173,8 @@ class LiveResponse(BaseModel):
     selected_model: Literal["vi", "direct"]
     ext_power_w: float | None = None
     latest_diagnostic: PollDiagnosticRow | None = None
+    cop: LiveCopSnapshot | None = None
+    weather: CurrentWeatherSnapshot | None = None
 
 
 class SteppedRelaySeries(BaseModel):

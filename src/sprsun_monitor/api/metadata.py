@@ -6,13 +6,15 @@ import re
 from collections.abc import Mapping
 
 from sprsun_monitor.api.schemas import (
+    CopEstimationMetadata,
     EnrichedDiffEntry,
     Fc02BitMetadataItem,
     MetadataResponse,
     RegisterMetadataItem,
     TelemetrySeriesPayload,
+    WeatherMetadata,
 )
-from sprsun_monitor.config import ApiConfig
+from sprsun_monitor.config import ApiConfig, WeatherConfig
 from sprsun_monitor.modbus.types import FunctionCode
 from sprsun_monitor.registers.codec import decode_register
 from sprsun_monitor.registers.schema import RegisterMap
@@ -99,8 +101,10 @@ def build_metadata_response(
     api_cfg: ApiConfig,
     *,
     fast_interval_s: float = 25.0,
+    weather_cfg: WeatherConfig | None = None,
 ) -> MetadataResponse:
-    """Build `/api/v1/metadata` payload directly from `RegisterMap` and `ApiConfig`."""
+    """Build `/api/v1/metadata` payload directly from `RegisterMap`, `ApiConfig`, and weather."""
+    resolved_weather = weather_cfg or WeatherConfig()
     registers = [
         RegisterMetadataItem(
             key=reg.key,
@@ -120,6 +124,18 @@ def build_metadata_response(
         fouling_bands_kw=list(api_cfg.fouling_bands_kw),
         registers=registers,
         fc02_bits=build_fc02_bits_metadata(reg_map),
+        cop_estimation=CopEstimationMetadata(
+            is_estimated=True,
+            estimated_flow_lpm=api_cfg.estimated_flow_lpm,
+            glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
+        ),
+        weather=WeatherMetadata(
+            model=resolved_weather.model,
+            location_configured=(
+                resolved_weather.latitude is not None and resolved_weather.longitude is not None
+            ),
+            poll_interval_s=resolved_weather.poll_interval_s,
+        ),
     )
 
 

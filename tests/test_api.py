@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from sprsun_monitor.api import create_app
-from sprsun_monitor.config import ApiConfig
+from sprsun_monitor.config import ApiConfig, WeatherConfig
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import (
     BasisIntegrals,
@@ -37,12 +37,15 @@ from sprsun_monitor.storage.models import (
     EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
+    LiveSnapshotData,
     PollDiagnosticRow,
     RelayBitStats,
     StorageTimeoutError,
     StorageUnavailableError,
     TelemetryBucketRow,
     TelemetryFastRow,
+    WeatherHourlyRow,
+    WeatherQueryResult,
 )
 
 NOW_UTC = datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
@@ -71,6 +74,8 @@ class FakeReadRepository:
         self.snapshots: list[ConfigSnapshotRow] = []
         self.diagnostics_report: DiagnosticsReport | None = None
         self.energy_profile: EnergyTemperatureProfile | None = None
+        self.current_weather: WeatherHourlyRow | None = None
+        self.weather_result: WeatherQueryResult | None = None
         self.last_calls: dict[str, Any] = {}
 
     def _check(self) -> None:
@@ -103,6 +108,41 @@ class FakeReadRepository:
         self.last_calls["dhw_trend_samples"] = (end_ts, window_minutes)
         return list(self.dhw_trend_samples)
 
+    def fetch_current_weather(self, now_utc: datetime) -> WeatherHourlyRow | None:
+        self._check()
+        self.last_calls["current_weather"] = now_utc
+        return self.current_weather
+
+    def query_weather(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        now_utc: datetime,
+        include_forecast: bool = True,
+        forecast_hours: int = 48,
+    ) -> WeatherQueryResult:
+        self._check()
+        self.last_calls["weather"] = (start, end, now_utc, include_forecast, forecast_hours)
+        if self.weather_result is not None:
+            return self.weather_result
+        return WeatherQueryResult()
+
+    def fetch_live_snapshot(self, now_utc: datetime) -> LiveSnapshotData:
+        self._check()
+        self.last_calls["live_snapshot"] = now_utc
+        return LiveSnapshotData(
+            calibration=self.calibration,
+            latest_telemetry=self.latest_telemetry,
+            dhw_trend_samples=list(self.dhw_trend_samples)
+            if self.latest_telemetry is not None
+            else [],
+            latest_diagnostic=self.latest_diagnostic
+            if self.latest_telemetry is not None
+            else None,
+            current_weather=self.current_weather,
+        )
+
     def query_telemetry_raw(self, start: datetime, end: datetime) -> list[TelemetryFastRow]:
         self._check()
         self.last_calls["telemetry_raw"] = (start, end)
@@ -128,9 +168,19 @@ class FakeReadRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
+        flow_lpm: float = 16.5,
+        glycol_heat_cap_wh_per_l_k: float = 1.07,
     ) -> EnergySummary:
         self._check()
-        self.last_calls["energy"] = (start, end, bucket, model, tz)
+        self.last_calls["energy"] = (
+            start,
+            end,
+            bucket,
+            model,
+            tz,
+            flow_lpm,
+            glycol_heat_cap_wh_per_l_k,
+        )
         cal = self.calibration
         selected_model = model or cal.default_comp_model
         basis = BasisIntegrals(
@@ -236,9 +286,20 @@ class FakeReadRepository:
         *,
         model: Literal["vi", "direct"] | None = None,
         tz: str,
+        flow_lpm: float = 16.5,
+        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        now_utc: datetime | None = None,
     ) -> EnergyTemperatureProfile:
         self._check()
-        self.last_calls["energy_profile"] = (start, end, model, tz)
+        self.last_calls["energy_profile"] = (
+            start,
+            end,
+            model,
+            tz,
+            flow_lpm,
+            glycol_heat_cap_wh_per_l_k,
+            now_utc,
+        )
         if self.energy_profile is not None:
             return self.energy_profile
         return EnergyTemperatureProfile(
@@ -300,10 +361,12 @@ def _make_client(
 ) -> tuple[TestClient, FakeReadRepository]:
     fake = repo or FakeReadRepository()
     api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+    weather_cfg = WeatherConfig(_env_file=None)  # type: ignore[call-arg]
     app = create_app(
         repo=fake,
         reg_map=fw2325_mock_register_map,
         api_cfg=api_cfg,
+        weather_cfg=weather_cfg,
         fast_interval_s=25.0,
         now_fn=lambda: NOW_UTC,
     )
@@ -315,6 +378,7 @@ def test_api_routes_are_strictly_get_only(fw2325_mock_register_map: RegisterMap)
         repo=FakeReadRepository(),
         reg_map=fw2325_mock_register_map,
         api_cfg=ApiConfig(_env_file=None),  # type: ignore[call-arg]
+        weather_cfg=WeatherConfig(_env_file=None),  # type: ignore[call-arg]
     )
     forbidden = {"POST", "PUT", "PATCH", "DELETE"}
     for route in app.routes:
@@ -853,3 +917,124 @@ def test_energy_temperature_profile_endpoint(
         ).status_code
         == 422
     )
+
+
+def test_weather_endpoint_and_metadata_extensions(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Metadata exposes COP assumptions and weather config summary
+    meta = client.get("/api/v1/metadata").json()
+    assert meta["cop_estimation"] == {
+        "is_estimated": True,
+        "estimated_flow_lpm": 16.5,
+        "glycol_heat_cap_wh_per_l_k": 1.07,
+    }
+    assert meta["weather"] == {
+        "model": "icon_seamless",
+        "location_configured": True,
+        "poll_interval_s": 3600,
+    }
+
+    # Empty / missing table returns HTTP 200 with null current and empty lists
+    empty_w = client.get("/api/v1/weather?preset=24h")
+    assert empty_w.status_code == 200
+    assert empty_w.json()["current"] is None
+    assert empty_w.json()["history"] == []
+    assert empty_w.json()["forecast"] == []
+
+    # Populated weather with frost_risk and staleness check
+    fresh_row = WeatherHourlyRow(
+        ts=NOW_UTC,
+        temperature_2m=1.5,
+        relative_humidity_2m=92.0,
+        dew_point_2m=0.3,
+        shortwave_radiation=50.0,
+        model="icon_seamless",
+        fetched_at=NOW_UTC - timedelta(minutes=30),
+    )
+    future_row = WeatherHourlyRow(
+        ts=NOW_UTC + timedelta(hours=1),
+        temperature_2m=1.0,
+        relative_humidity_2m=90.0,
+        dew_point_2m=-0.4,
+        model="icon_seamless",
+        fetched_at=NOW_UTC - timedelta(minutes=30),
+    )
+    repo.weather_result = WeatherQueryResult(
+        current=fresh_row,
+        history=[fresh_row],
+        forecast=[future_row],
+    )
+    res = client.get("/api/v1/weather?preset=24h&forecast_hours=24")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["current"]["frost_risk"] == "high"
+    assert body["current"]["is_stale"] is False
+    assert len(body["history"]) == 1
+    assert len(body["forecast"]) == 1
+
+    # Stale fetched_at flips is_stale=True
+    stale_row = fresh_row.model_copy(update={"fetched_at": NOW_UTC - timedelta(hours=4)})
+    repo.weather_result = WeatherQueryResult(current=stale_row, history=[], forecast=[])
+    assert client.get("/api/v1/weather").json()["current"]["is_stale"] is True
+
+    # Invalid forecast_hours -> 422
+    assert client.get("/api/v1/weather?forecast_hours=0").status_code == 422
+    assert client.get("/api/v1/weather?forecast_hours=169").status_code == 422
+
+
+def test_live_cop_and_weather_across_states(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+    repo.current_weather = WeatherHourlyRow(
+        ts=NOW_UTC,
+        temperature_2m=2.0,
+        relative_humidity_2m=88.0,
+        dew_point_2m=0.2,
+        model="icon_seamless",
+        fetched_at=NOW_UTC - timedelta(minutes=15),
+    )
+
+    # Empty telemetry still returns weather, cop=None
+    empty = client.get("/api/v1/live").json()
+    assert empty["has_data"] is False
+    assert empty["cop"] is None
+    assert empty["weather"]["frost_risk"] == "high"
+    assert empty["weather"]["is_stale"] is False
+
+    # Clean active heating (B2=36.0 >= B8-0.5=34.5) populates COP + Carnot
+    heating_row = _sample_row(NOW_UTC - timedelta(seconds=10)).model_copy(
+        update={
+            "hot_water_temp_c": 35.0,
+            "discharge_gas_temp_c": 68.0,
+            "evaporation_temp_c": -5.0,
+            "candidates": {"unit_status_candidate": 1, "drive_temp_candidate": 30.0},
+        }
+    )
+    repo.latest_telemetry = heating_row
+    live_h = client.get("/api/v1/live?model=direct").json()
+    assert live_h["cop"]["is_estimated"] is True
+    assert live_h["cop"]["est_thermal_kw"] == pytest.approx(round(1.0593 * 5.0, 3))
+    assert live_h["cop"]["est_cop_system"] is not None
+    assert live_h["cop"]["cop_carnot"] == pytest.approx(7.24, abs=0.01)
+    assert live_h["cop"]["carnot_efficiency_ratio"] is not None
+
+    # Defrost gates all COP/Carnot numbers to None while keeping cop object populated
+    repo.latest_telemetry = heating_row.model_copy(
+        update={"raw_fc02_0_14_mask": (1 << 6) | (1 << 8) | (1 << FC02_D03_DEFROST_BIT)}
+    )
+    live_d = client.get("/api/v1/live").json()
+    assert live_d["operating_state"] == "defrost"
+    assert live_d["cop"]["is_estimated"] is True
+    assert live_d["cop"]["est_thermal_kw"] is None
+    assert live_d["cop"]["cop_carnot"] is None
+
+    # DHW bleed (B2=36.0 < B8-0.5=37.5) gates hydraulic COP fields
+    repo.latest_telemetry = heating_row.model_copy(update={"hot_water_temp_c": 38.0})
+    live_b = client.get("/api/v1/live").json()
+    assert live_b["cop"]["est_thermal_kw"] is None
+    assert live_b["cop"]["est_cop_system"] is None
+    assert live_b["cop"]["carnot_efficiency_ratio"] is None
