@@ -535,7 +535,7 @@ export class DashboardCharts {
         },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
@@ -619,7 +619,7 @@ export class DashboardCharts {
         },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
@@ -775,7 +775,7 @@ export class DashboardCharts {
         grid: { left: 54, right: 56, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: [
@@ -896,7 +896,7 @@ export class DashboardCharts {
           grid: { left: 12, right: 20, top: 14, bottom: 44, containLabel: true },
           xAxis: {
             type: "time",
-            axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+            axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
             splitLine: { show: false },
           },
           yAxis: {
@@ -907,7 +907,8 @@ export class DashboardCharts {
             axisLabel: {
               color: theme.muted,
               fontSize: 10,
-              width: 175,
+              margin: 8,
+              width: chart.getWidth() < 480 ? 115 : 190,
               overflow: "truncate",
               formatter: (val) => {
                 const idx = Math.round(val / trackStep);
@@ -994,7 +995,7 @@ export class DashboardCharts {
         grid: { left: 50, right: 20, top: 52, bottom: 44 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: {
@@ -1269,7 +1270,7 @@ export class DashboardCharts {
           type: "value",
           min: 0,
           name: t("series.activePowerAxis"),
-          nameTextStyle: { color: theme.muted },
+          nameTextStyle: { color: theme.muted, align: "left", padding: [0, 0, 0, -28] },
           axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 2) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
@@ -1467,7 +1468,7 @@ export class DashboardCharts {
           type: "value",
           min: 0,
           name: useComp ? t("series.dailyCompAxis") : t("series.dailyTotalAxis"),
-          nameTextStyle: { color: theme.muted },
+          nameTextStyle: { color: theme.muted, align: "left", padding: [0, 0, 0, -28] },
           axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
           splitLine: { lineStyle: { color: theme.gridLine } },
         },
@@ -1653,7 +1654,7 @@ export class DashboardCharts {
         grid: { left: 56, right: 48, top: 52, bottom: 32 },
         xAxis: {
           type: "time",
-          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          axisLabel: { color: theme.muted, hideOverlap: true, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
         yAxis: [
