@@ -252,6 +252,7 @@ body {
 .btn-seg, .btn-outline, .tab-btn, input, select { font-family: inherit; }
 
 .btn-seg {
+  white-space: nowrap;
   appearance: none;
   border: 0;
   border-radius: 5px;
@@ -541,10 +542,17 @@ select:focus-visible, summary:focus-visible {
 /* Hydraulic circuit. Arrows track glycol; only the heat pulses reverse. */
 .live-grid {
   display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(400px, 1fr);
   gap: var(--gap);
   margin-bottom: var(--gap);
 }
 .live-grid > .panel-card { margin: 0; min-width: 0; }
+.live-grid h2 {
+  margin: 0;
+  font-size: 1.06rem;
+  font-weight: 640;
+  letter-spacing: -.015em;
+}
 .circuit {
   --feed: var(--text-muted);
   --back: var(--feed);
@@ -627,9 +635,83 @@ select:focus-visible, summary:focus-visible {
 }
 .unit-readings dt { font-size: .8rem; color: var(--text-muted); }
 .unit-readings dd { font-size: 1.1rem; margin: 3px 0 0; font-weight: 600; }
-@media (max-width: 710px) {
-  #plant { max-width: 390px; }
+@media (max-width: 750px) {
+  #plant[viewBox="0 0 340 764"] { max-width: 390px; }
   .unit-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Current efficiency and local weather */
+.widget-stack {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr);
+}
+.widget-stack .widget {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin: 0;
+  padding: 18px 20px;
+  min-width: 0;
+}
+.widget header, .conditions div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.widget header .icon { color: var(--accent); width: 21px; height: 21px; }
+.widget header h2 { margin-right: auto; }
+.weather-source, .assumptions, #weather-status {
+  font-size: .77rem;
+  color: var(--text-muted);
+}
+#weather-status { margin: 8px 0 0; color: var(--warn); }
+.estimate { color: var(--accent); background: var(--accent-soft); }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  gap: 8px;
+}
+.metrics dt { color: var(--text-muted); font-size: .81rem; }
+.metrics dd { margin: 3px 0 0; font-size: 1rem; font-weight: 600; }
+.highlights { padding-block: 14px; align-items: baseline; }
+.highlights dd {
+  font-size: clamp(1.05rem, 1.4vw, 1.26rem);
+  letter-spacing: -.025em;
+  line-height: 32px;
+}
+.highlights div:first-child dd { font-size: 1.58rem; }
+#cop-system { color: var(--accent); }
+.widget-detail { border-top: 1px solid var(--border); padding-top: 12px; }
+.widget-detail summary { display: none; cursor: pointer; font-size: .85rem; color: var(--text-muted); }
+.ratio-track { height: 5px; background: var(--border); border-radius: 5px; margin-top: 12px; }
+#ratio-fill { height: 100%; border-radius: inherit; background: var(--accent); transition: width .5s; }
+.assumptions { margin: 10px 0 0; }
+.conditions { grid-template-columns: 1fr 1.2fr; gap: 14px 18px; }
+.conditions div { justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.conditions dd { font-size: .84rem; margin: 0; }
+[data-level="none"] { color: var(--ok); }
+[data-level="low"] { color: var(--cold); }
+[data-level="moderate"] { color: var(--warn); }
+[data-level="high"] { color: var(--err); }
+#weather-risk { font-size: clamp(.88rem, 1.15vw, 1rem); }
+#forecast-preview { display: flex; align-items: center; gap: 2px; font-size: .8rem; margin-top: 12px; }
+#forecast-preview [data-level] { flex: 1; height: 10px; background: currentColor; }
+@media (max-width: 1180px) {
+  .live-grid { grid-template-columns: minmax(0, 1fr); }
+  .widget-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 840px) {
+  .widget-stack { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .widget-stack .widget { padding: 14px; }
+  .widget-detail summary { display: list-item; }
+  .widget-detail[open] summary { margin-bottom: 12px; }
+  .metrics dt { font-size: .76rem; }
+  .highlights div:first-child dd { font-size: 1.26rem; }
+  .conditions { grid-template-columns: 1fr; }
 }
 
 /* Live 6-Pill Actuator Strip */
@@ -959,7 +1041,8 @@ select:focus-visible, summary:focus-visible {
   .main-shell { padding-top: 4px; }
   .controls-bar { padding-bottom: 0; border: 0; gap: 8px; }
   #preset-group { flex: 1; }
-  .btn-seg { flex: 1; padding: 6px; font-size: 0.78rem; }
+  #preset-group .btn-seg { flex: 1 1 auto; }
+  .btn-seg { padding: 6px; font-size: 0.78rem; }
   .tabs { gap: 4px; justify-content: space-between; }
   .custom-range { justify-content: flex-start; }
   .range-sep { display: none; }

@@ -216,6 +216,59 @@
             <div><dt data-i18n="loop.cop">COP · szac.</dt><dd id="unit-cop">—</dd></div>
           </dl>
         </article>
+        <div class="widget-stack">
+          <article class="panel-card widget" aria-labelledby="efficiency-title">
+            <header>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 18a10 10 0 1 1 16 0ZM6 12H4m16 0h-2M12 4v2M6 6l1.5 1.5M12 14l5-7"/>
+                <circle cx="12" cy="14" r="1.5"/>
+              </svg>
+              <h2 id="efficiency-title" data-i18n="cop.title">Sprawność</h2>
+              <span class="badge estimate" data-i18n="cop.estimate">szac.</span>
+            </header>
+            <dl class="metrics highlights">
+              <div><dt data-i18n="cop.system">COP układu</dt><dd id="cop-system">—</dd></div>
+              <div><dt data-i18n="cop.thermal">Moc cieplna</dt><dd id="cop-thermal">—</dd></div>
+              <div><dt data-i18n="cop.today">SCOP dziś</dt><dd id="cop-today">—</dd></div>
+            </dl>
+            <details class="widget-detail" open>
+              <summary data-i18n="cop.more">Carnot i założenia</summary>
+              <dl class="metrics">
+                <div><dt data-i18n="cop.compressor">COP sprężarki</dt><dd id="cop-comp">—</dd></div>
+                <div data-i18n-title="cop.limit"><dt data-i18n="cop.carnot">COP Carnota</dt><dd id="cop-carnot" aria-describedby="carnot-note">—</dd></div>
+                <div><dt data-i18n="cop.ratio">COP / Carnot</dt><dd id="cop-ratio">—</dd></div>
+              </dl>
+              <div class="ratio-track" aria-hidden="true"><div id="ratio-fill"></div></div>
+              <span class="sr-only" id="carnot-note" data-i18n="cop.limit"></span>
+              <p class="assumptions" id="cop-assumptions"></p>
+            </details>
+          </article>
+          <article class="panel-card widget" aria-labelledby="weather-title">
+            <header>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 20a4 4 0 1 1 .6-8A6 6 0 0 1 18 12a4 4 0 0 1 0 8ZM4 8a4 4 0 0 1 7-3M7 1v1M1 7h1M2 2l1 1"/>
+              </svg>
+              <h2 id="weather-title" data-i18n="wx.title">Pogoda</h2>
+              <span class="weather-source" id="weather-source">Open-Meteo</span>
+            </header>
+            <p id="weather-status" hidden></p>
+            <dl class="metrics highlights">
+              <div><dt>Open-Meteo</dt><dd id="weather-air">—</dd></div>
+              <div><dt data-i18n="wx.probe">Czujnik B3</dt><dd id="weather-b3">—</dd></div>
+              <div><dt data-i18n="wx.frost">Ryzyko szronu</dt><dd id="weather-risk">—</dd></div>
+            </dl>
+            <details class="widget-detail" open>
+              <summary data-i18n="wx.more">Warunki zewnętrzne</summary>
+              <dl class="metrics conditions">
+                <div><dt data-i18n="wx.humidity">Wilgotność</dt><dd id="weather-rh">—</dd></div>
+                <div><dt data-i18n="wx.dew">Punkt rosy</dt><dd id="weather-dew">—</dd></div>
+                <div><dt data-i18n="wx.wind">Wiatr</dt><dd id="weather-wind">—</dd></div>
+                <div><dt data-i18n="wx.solar">Promieniowanie</dt><dd id="weather-sun">—</dd></div>
+              </dl>
+            </details>
+            <div id="forecast-preview" hidden></div>
+          </article>
+        </div>
       </div>
       <div class="actuator-strip" id="actuator-strip" data-i18n-aria-label="actuators.aria" aria-label="Stany urządzeń wykonawczych i grzałek">
         <span class="act-pill is-off" id="pill-comp"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Sprężarka: —</span></span>

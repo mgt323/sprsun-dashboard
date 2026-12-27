@@ -1,5 +1,5 @@
 /**
- * Phase 3/3.2 Sprsun Dashboard state controller.
+ * Sprsun Dashboard state controller.
  * - Metadata-first bootstrap (/api/v1/metadata + /api/v1/calibration)
  * - 25 s incremental tail polling on 6h/24h raw presets with deduplication & fallback
  * - Active-circulation DHW tank-bleed highlight (B8 - B2 > 0.5 C && pump_output_pct > 0)
@@ -10,6 +10,7 @@
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
 import { createSchematic } from "/static/schematic.js";
+import { initWidgetDetails, renderEfficiency, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
   applyDomTranslations,
@@ -68,6 +69,8 @@ const state = {
   paused: false,
   liveCache: null,
   todayEnergyKwh: undefined, // number | null | "zero"
+  todayScop: null,
+  todayDate: null,
   telemetryCache: null, // Latest full/merged TelemetryResponse
   telemetryCacheKey: null,
   energyCache: null,
@@ -197,7 +200,13 @@ function setActuatorPill(id, label, active, { isDefrost = false } = {}) {
   el.classList.toggle("is-off", !active);
 }
 
+function renderCopWidget() {
+  const live = state.liveCache;
+  renderEfficiency(live?.has_data ? live.cop : null, state.metadata?.cop_estimation, state.todayScop);
+}
+
 function renderTodayEnergy() {
+  renderCopWidget();
   const el = $("kpi-today-kwh");
   if (!el) return;
   if (state.todayEnergyKwh === undefined) {
@@ -214,6 +223,9 @@ function renderTodayEnergy() {
 function renderLiveKpis(live) {
   state.liveCache = live;
   renderSchematic(live, state.paused);
+  renderCopWidget();
+  // Open-Meteo may still be fresh when the controller has no telemetry.
+  renderWeather(live?.weather, live?.has_data ? live.temperatures?.outdoor_temp_c : null, state.metadata?.weather?.model);
   const statePill = $("operating-state-pill");
   const pill = $("status-pill");
   const dhwCard = $("kpi-dhw");
@@ -449,11 +461,19 @@ function renderLiveKpis(live) {
   });
 }
 
+function currentEnergyDay() {
+  return formatYmd(state.lastLiveTs ? new Date(state.lastLiveTs) : new Date(), state.tz);
+}
+
 async function fetchTodayEnergy() {
-  const anchorDate = state.lastLiveTs ? new Date(state.lastLiveTs) : new Date();
-  // Always keep YYYY-MM-DD (en-CA) for backend query parameters
-  const localDay = formatYmd(anchorDate, state.tz);
+  const localDay = currentEnergyDay();
   const startLocal = `${localDay}T00:00:00`;
+  if (state.todayDate !== localDay) {
+    state.todayDate = localDay;
+    state.todayScop = null;
+    state.todayEnergyKwh = undefined;
+    renderTodayEnergy();
+  }
 
   try {
     const energy = await api.getEnergy(
@@ -466,11 +486,13 @@ async function fetchTodayEnergy() {
       "today-energy"
     );
     if (!energy) return; // Aborted
+    state.todayScop = energy.est_scop ?? null;
     const tot = energy.totals || {};
     state.todayEnergyKwh = energy.model === "vi" ? tot.total_kwh_vi : tot.total_kwh_direct;
     renderTodayEnergy();
     state.lastTodayEnergyWallMs = Date.now();
   } catch (err) {
+    state.todayScop = null;
     if (err instanceof ApiError && err.status === 422) {
       state.todayEnergyKwh = "zero";
       renderTodayEnergy();
@@ -627,7 +649,8 @@ async function pollLiveAndTail() {
   if (
     !state.paused &&
     document.visibilityState === "visible" &&
-    Date.now() - state.lastTodayEnergyWallMs >= TODAY_ENERGY_REFRESH_MS
+    (Date.now() - state.lastTodayEnergyWallMs >= TODAY_ENERGY_REFRESH_MS ||
+      state.todayDate !== currentEnergyDay())
   ) {
     fetchTodayEnergy();
   }
@@ -1083,9 +1106,7 @@ function setLanguage(lang, { rerender = true } = {}) {
   updatePauseButton();
   renderDeviceSubtitle();
   renderTodayEnergy();
-  if (state.liveCache) {
-    renderLiveKpis(state.liveCache);
-  }
+  renderLiveKpis(state.liveCache);
   if (rerender) {
     rerenderActiveTabFromCache();
     requestAnimationFrame(() => charts.resizeAll());
@@ -1145,7 +1166,12 @@ function setActiveTab(tab) {
 }
 
 function setModel(model) {
+  if (model === state.model) return;
   state.model = model;
+  state.todayScop = null;
+  state.todayEnergyKwh = undefined;
+  renderLiveKpis(null);
+  renderTodayEnergy();
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.model === model);
   });
@@ -1366,8 +1392,8 @@ function bindEvents() {
 }
 
 async function bootstrap() {
+  initWidgetDetails();
   setLanguage(getLang(), { rerender: false });
-  renderSchematic(null, false);
   bindEvents();
 
   let calWarning = null;
@@ -1403,6 +1429,7 @@ async function bootstrap() {
     showBanner(calWarning);
   }
 
+  renderCopWidget();
   try {
     const live = await api.getLive({ model: state.model });
     if (live) renderLiveKpis(live);
