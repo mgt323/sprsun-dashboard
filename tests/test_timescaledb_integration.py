@@ -21,12 +21,13 @@ from typer.testing import CliRunner
 
 from sprsun_monitor.api import create_app
 from sprsun_monitor.cli.app import app
-from sprsun_monitor.config import ApiConfig, DatabaseConfig
+from sprsun_monitor.config import ApiConfig, DatabaseConfig, WeatherConfig
 from sprsun_monitor.energy.integrator import invert_comp_power_band_kw
 from sprsun_monitor.storage.models import (
     ConfigSnapshotRow,
     PollDiagnosticRow,
     TelemetryFastRow,
+    WeatherHourlyRow,
 )
 from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
 from sprsun_monitor.storage.repository import StorageRepository
@@ -790,5 +791,271 @@ def test_energy_temperature_profile_clean_b3_and_defrost_episodes() -> None:
                 conn.execute(
                     "DELETE FROM telemetry_fast WHERE ts >= %s AND ts < %s",
                     (day_start, day_end),
+                )
+                conn.commit()
+
+
+def test_phase3_3_weather_hourly_cop_carnot_and_api_end_to_end() -> None:
+    dsn = _require_test_dsn()
+    warsaw = ZoneInfo("Europe/Warsaw")
+    day1_local = datetime(2099, 7, 1, 0, 0, 0, tzinfo=warsaw)
+    day1_start = day1_local.astimezone(UTC)
+    day2_start = (day1_local + timedelta(days=1)).astimezone(UTC)
+    day2_end = (day1_local + timedelta(days=2)).astimezone(UTC)
+    now_ref = day2_end
+
+    with StorageRepository(dsn) as write_repo:
+        write_repo.migrate()
+        assert write_repo.migrate() == []
+        statuses = {s.version: s.applied for s in write_repo.migration_status()}
+        assert statuses.get("001_initial_schema.sql") is True
+        assert statuses.get("002_weather_hourly.sql") is True
+
+        with psycopg.connect(dsn) as conn:
+            hypertables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT hypertable_name FROM timescaledb_information.hypertables"
+                ).fetchall()
+            }
+            assert "weather_hourly" not in hypertables
+
+        # Build weather rows:
+        # - Day 1: 20 hourly rows (>= 18 -> open_meteo)
+        # - Day 2: 10 hourly rows (< 18 -> b3_clean fallback)
+        # - Forecast: 2 rows strictly > now_ref
+        weather_rows: list[WeatherHourlyRow] = []
+        for h in range(20):
+            weather_rows.append(
+                WeatherHourlyRow(
+                    ts=day1_start + timedelta(hours=h),
+                    temperature_2m=2.0,
+                    relative_humidity_2m=88.0,
+                    dew_point_2m=0.2,
+                    shortwave_radiation=50.0,
+                    model="icon_seamless",
+                    fetched_at=now_ref - timedelta(minutes=10),
+                )
+            )
+        for h in range(10):
+            weather_rows.append(
+                WeatherHourlyRow(
+                    ts=day2_start + timedelta(hours=h),
+                    temperature_2m=3.0,
+                    relative_humidity_2m=80.0,
+                    dew_point_2m=0.0,
+                    shortwave_radiation=80.0,
+                    model="icon_seamless",
+                    fetched_at=now_ref - timedelta(minutes=10),
+                )
+            )
+        for h in (1, 2):
+            weather_rows.append(
+                WeatherHourlyRow(
+                    ts=now_ref + timedelta(hours=h),
+                    temperature_2m=1.0,
+                    relative_humidity_2m=92.0,
+                    dew_point_2m=-0.2,
+                    model="icon_seamless",
+                    fetched_at=now_ref - timedelta(minutes=10),
+                )
+            )
+
+        # Synthetic telemetry on Day 1:
+        # 1) 1h active heating (B2=36, B1=31, dT=+5, valid Carnot: B4=68, SH=30, evap=-5)
+        # 2) 0.25h defrost (B2=28, B1=32, dT=-4 -> subtracts from net, excluded from heating-only)
+        # 3) 0.5h standby DHW bleed (comp=0, pump=100, B2=30, B1=34 -> excluded from net!)
+        t_rows = [
+            TelemetryFastRow(
+                ts=day1_start + timedelta(hours=8),
+                inlet_temp_c=31.0,
+                outlet_temp_c=36.0,
+                outdoor_temp_c=2.5,
+                hot_water_temp_c=35.0,
+                discharge_gas_temp_c=68.0,
+                evaporation_temp_c=-5.0,
+                comp_act_speed_rps=50.0,
+                motor_power_kw=1.4,
+                motor_voltage_v=150,
+                motor_current_a=6.0,
+                dc_fan2_feedback_rpm=500,
+                pump_output_pct=100.0,
+                candidates={"drive_temp_candidate": 30.0},
+                raw_fc02_0_14_mask=(1 << 8),
+                interval_s=3600.0,
+                valid_hours=1.0,
+                compressor_run_hours=1.0,
+                motor_kwh_raw=1.4,
+                motor_vi_kvah=1.55,
+                pump_on_hours=1.0,
+                pump_cubic_hours=1.0,
+                poll_latency_ms=80.0,
+            ),
+            TelemetryFastRow(
+                ts=day1_start + timedelta(hours=9),
+                inlet_temp_c=32.0,
+                outlet_temp_c=28.0,
+                outdoor_temp_c=39.0,
+                hot_water_temp_c=35.0,
+                comp_act_speed_rps=55.0,
+                motor_power_kw=1.4,
+                motor_voltage_v=150,
+                motor_current_a=6.0,
+                dc_fan2_feedback_rpm=0,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 7) | (1 << 8),
+                interval_s=900.0,
+                valid_hours=0.25,
+                compressor_run_hours=0.25,
+                motor_kwh_raw=0.35,
+                motor_vi_kvah=0.39,
+                pump_on_hours=0.25,
+                pump_cubic_hours=0.25,
+                poll_latency_ms=85.0,
+            ),
+            TelemetryFastRow(
+                ts=day1_start + timedelta(hours=10),
+                inlet_temp_c=34.0,
+                outlet_temp_c=30.0,
+                outdoor_temp_c=2.0,
+                hot_water_temp_c=38.0,
+                comp_act_speed_rps=0.0,
+                motor_voltage_v=0,
+                dc_fan2_feedback_rpm=0,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 8),
+                interval_s=1800.0,
+                valid_hours=0.5,
+                pump_on_hours=0.5,
+                pump_cubic_hours=0.5,
+                poll_latency_ms=80.0,
+            ),
+            # Minimal Day 2 row to exercise < 18 weather hours fallback
+            TelemetryFastRow(
+                ts=day2_start + timedelta(hours=6),
+                inlet_temp_c=30.0,
+                outlet_temp_c=35.0,
+                outdoor_temp_c=3.2,
+                hot_water_temp_c=34.0,
+                comp_act_speed_rps=45.0,
+                motor_power_kw=1.3,
+                motor_voltage_v=145,
+                motor_current_a=5.5,
+                dc_fan2_feedback_rpm=450,
+                pump_output_pct=100.0,
+                raw_fc02_0_14_mask=(1 << 8),
+                interval_s=1800.0,
+                valid_hours=0.5,
+                compressor_run_hours=0.5,
+                motor_kwh_raw=0.65,
+                motor_vi_kvah=0.7,
+                pump_on_hours=0.5,
+                pump_cubic_hours=0.5,
+                poll_latency_ms=80.0,
+            ),
+        ]
+
+        try:
+            assert write_repo.upsert_weather_hourly(weather_rows) == 32
+            # Idempotent overwrite of existing ts updates temperature_2m
+            overwrite_ts = day1_start + timedelta(hours=5)
+            assert (
+                write_repo.upsert_weather_hourly(
+                    [
+                        WeatherHourlyRow(
+                            ts=overwrite_ts,
+                            temperature_2m=4.0,
+                            relative_humidity_2m=88.0,
+                            dew_point_2m=2.0,
+                            shortwave_radiation=50.0,
+                            model="icon_seamless",
+                            fetched_at=now_ref - timedelta(minutes=5),
+                        )
+                    ]
+                )
+                == 1
+            )
+            write_repo.persist_batch(t_rows, [], [])
+
+            db_cfg = DatabaseConfig(_env_file=None, url=dsn)  # type: ignore[call-arg]
+            api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+            weather_cfg = WeatherConfig(_env_file=None)  # type: ignore[call-arg]
+            web_app = create_app(
+                api_cfg=api_cfg,
+                db_cfg=db_cfg,
+                weather_cfg=weather_cfg,
+                now_fn=lambda: now_ref,
+            )
+            with TestClient(web_app) as client:
+                w_resp = client.get(
+                    "/api/v1/weather",
+                    params={
+                        "start": day1_start.isoformat(),
+                        "end": day2_end.isoformat(),
+                        "forecast_hours": 12,
+                    },
+                )
+                assert w_resp.status_code == 200
+                w_body = w_resp.json()
+                assert len(w_body["history"]) == 30
+                assert len(w_body["forecast"]) == 2
+                assert w_body["current"]["is_stale"] is True
+
+                en_resp = client.get(
+                    "/api/v1/energy",
+                    params={
+                        "start": day1_start.isoformat(),
+                        "end": day2_start.isoformat(),
+                        "bucket": "1d",
+                        "tz": "Europe/Warsaw",
+                    },
+                )
+                assert en_resp.status_code == 200
+                en_body = en_resp.json()
+                # Net = (5.0 * 1.0 + (-4.0) * 0.25) = 4.0 * 1.0593 (standby DHW bleed excluded!)
+                assert en_body["est_thermal_kwh_net"] == pytest.approx(round(4.0 * 1.0593, 3))
+                # Heating only = (5.0 * 1.0) * 1.0593
+                assert en_body["est_thermal_kwh_heating_only"] == pytest.approx(
+                    round(5.0 * 1.0593, 3)
+                )
+                assert en_body["avg_cop_carnot"] == pytest.approx(7.24, abs=0.02)
+                assert en_body["est_scop"] is not None
+
+                prof_resp = client.get(
+                    "/api/v1/energy/temperature-profile",
+                    params={
+                        "start": day1_start.isoformat(),
+                        "end": day2_end.isoformat(),
+                        "tz": "Europe/Warsaw",
+                    },
+                )
+                assert prof_resp.status_code == 200
+                days = {d["day_start"]: d for d in prof_resp.json()["daily_signature"]}
+                d1 = days[day1_start.isoformat().replace("+00:00", "Z")]
+                d2 = days[day2_start.isoformat().replace("+00:00", "Z")]
+                assert d1["outdoor_temp_source"] == "open_meteo"
+                assert d1["weather_temp_c"] == pytest.approx((19 * 2.0 + 4.0) / 20.0, abs=0.01)
+                assert d1["weather_solar_wm2"] == pytest.approx(50.0)
+                assert d1["avg_cop_carnot"] == pytest.approx(7.24, abs=0.02)
+                assert d2["outdoor_temp_source"] == "b3_clean"
+                assert d2["weather_temp_c"] is None
+
+                meta_resp = client.get("/api/v1/metadata")
+                assert meta_resp.status_code == 200
+                assert meta_resp.json()["cop_estimation"]["is_estimated"] is True
+                assert meta_resp.json()["weather"]["location_configured"] is True
+
+                live_resp = client.get("/api/v1/live")
+                assert live_resp.status_code == 200
+                assert live_resp.json()["weather"] is not None
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "DELETE FROM telemetry_fast WHERE ts >= %s AND ts < %s",
+                    (day1_start, day2_end),
+                )
+                conn.execute(
+                    "DELETE FROM weather_hourly WHERE ts >= %s AND ts <= %s",
+                    (day1_start, now_ref + timedelta(hours=3)),
                 )
                 conn.commit()
