@@ -610,6 +610,18 @@ async function fetchEnergyTab() {
   $("en-run-gaps").textContent = `${fmt(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} gaps`;
 
   charts.renderEnergy(energy, { tz: state.tz });
+  const fit = charts.renderEnergyVsOutdoor(energy, { tz: state.tz });
+  const slopeBadge = $("energy-outdoor-slope");
+  if (slopeBadge) {
+    if (fit !== null) {
+      const sign = fit.slope > 0 ? "+" : "";
+      slopeBadge.textContent = `Slope: ${sign}${fit.slope.toFixed(2)} kWh/°C • R² ${fit.r2.toFixed(2)}`;
+      slopeBadge.classList.remove("is-hidden");
+    } else {
+      slopeBadge.textContent = "";
+      slopeBadge.classList.add("is-hidden");
+    }
+  }
 }
 
 async function fetchFoulingTab() {

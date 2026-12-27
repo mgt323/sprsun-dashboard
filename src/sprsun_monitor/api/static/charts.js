@@ -194,6 +194,49 @@ function fmtNum(val, decimals = 1, unit = "") {
   return `${Number(val).toFixed(decimals)}${unit ? ` ${unit}` : ""}`;
 }
 
+export function computeLinearFit(points) {
+  if (!Array.isArray(points) || points.length < 3) {
+    return null;
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    sumX += x;
+    sumY += y;
+  }
+  if (maxX - minX < 1.0) {
+    return null;
+  }
+  const n = points.length;
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let numer = 0;
+  let denom = 0;
+  for (const [x, y] of points) {
+    const dx = x - meanX;
+    numer += dx * (y - meanY);
+    denom += dx * dx;
+  }
+  if (denom <= 0) {
+    return null;
+  }
+  const slope = numer / denom;
+  const intercept = meanY - slope * meanX;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (const [x, y] of points) {
+    const pred = slope * x + intercept;
+    ssRes += (y - pred) ** 2;
+    ssTot += (y - meanY) ** 2;
+  }
+  const r2 = ssTot > 0 ? Math.max(0, Math.min(1, 1 - ssRes / ssTot)) : 0;
+  return { slope, intercept, r2, minX, maxX };
+}
+
 function escapeHtml(str) {
   return String(str)
     .replaceAll("&", "&amp;")
@@ -1123,6 +1166,161 @@ export class DashboardCharts {
       },
       { notMerge: true }
     );
+  }
+
+  renderEnergyVsOutdoor(energy, { tz = "UTC" } = {}) {
+    const chart = this._ensure("energyVsOutdoor", "chart-energy-outdoor");
+    if (!chart) return null;
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const buckets = (energy.buckets || []).filter(
+      (b) => b.avg_outdoor_temp_c !== null && b.avg_outdoor_temp_c !== undefined
+    );
+
+    if (buckets.length === 0) {
+      chart.setOption(
+        {
+          animation: false,
+          title: {
+            text: "No outdoor temperature and energy buckets available for this time window.",
+            left: "center",
+            top: "middle",
+            textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+          },
+          xAxis: { type: "value", show: false },
+          yAxis: { type: "value", show: false },
+          series: [],
+        },
+        { notMerge: true }
+      );
+      return null;
+    }
+
+    const useVi = energy.model === "vi";
+    const isDaily = energy.bucket === "1d";
+    const bucketUnit = `kWh / ${energy.bucket || "bucket"}`;
+    const completeData = [];
+    const partialData = [];
+    const completePairs = [];
+
+    for (const b of buckets) {
+      const avgTemp = Number(b.avg_outdoor_temp_c);
+      const totalKwh = Number(useVi ? b.energy.total_kwh_vi : b.energy.total_kwh_direct);
+      const compKwh = Number(useVi ? b.energy.comp_kwh_vi : b.energy.comp_kwh_direct);
+      const auxKwh = Math.max(0, totalKwh - compKwh);
+      const validH = Number(b.valid_hours || 0);
+      const avgW = validH > 0 ? (totalKwh * 1000) / validH : null;
+      const runH = Number(b.compressor_run_hours || 0);
+      const covPct = Number(b.coverage_pct || 0);
+      const label = isDaily
+        ? fmt.day(Date.parse(b.bucket_start))
+        : fmt.short(Date.parse(b.bucket_start));
+      const point = {
+        value: [Number(avgTemp.toFixed(2)), Number(totalKwh.toFixed(3))],
+        meta: { label, compKwh, auxKwh, avgW, runH, covPct, validH },
+      };
+      if (covPct >= 80) {
+        completeData.push(point);
+        completePairs.push([avgTemp, totalKwh]);
+      } else {
+        partialData.push(point);
+      }
+    }
+
+    const fit = computeLinearFit(completePairs);
+    const series = [
+      {
+        name: "Complete (≥80% cov)",
+        type: "scatter",
+        symbolSize: 9,
+        itemStyle: { color: PALETTE.comp, opacity: 0.82 },
+        data: completeData,
+      },
+      {
+        name: "Partial (<80% cov)",
+        type: "scatter",
+        symbolSize: 7,
+        itemStyle: {
+          color: "transparent",
+          borderColor: PALETTE.standby,
+          borderWidth: 1.8,
+        },
+        data: partialData,
+      },
+    ];
+
+    if (fit) {
+      series.push({
+        name: "Linear fit",
+        type: "line",
+        showSymbol: false,
+        silent: true,
+        lineStyle: { width: 1.8, type: "dashed", color: PALETTE.dischP },
+        itemStyle: { color: PALETTE.dischP },
+        data: [
+          [fit.minX, Math.max(0, fit.slope * fit.minX + fit.intercept)],
+          [fit.maxX, Math.max(0, fit.slope * fit.maxX + fit.intercept)],
+        ],
+      });
+    }
+
+    chart.setOption(
+      {
+        animation: false,
+        title: { show: false },
+        tooltip: {
+          trigger: "item",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (param) => {
+            if (!param || !param.data || !param.data.meta) return "";
+            const [tempC, totalKwh] = param.data.value;
+            const m = param.data.meta;
+            const lines = [
+              `<strong>${escapeHtml(m.label)}</strong>`,
+              `Outdoor (B3): <strong>${fmtNum(tempC, 1, "°C")}</strong>`,
+              `Total: <strong>${fmtNum(totalKwh, 3, "kWh")}</strong> (${energy.model.toUpperCase()})`,
+              `Comp: <strong>${fmtNum(m.compKwh, 3, "kWh")}</strong> • Aux/Htr/Stby: <strong>${fmtNum(m.auxKwh, 3, "kWh")}</strong>`,
+            ];
+            if (m.avgW !== null) {
+              lines.push(`Avg power: <strong>${fmtNum(m.avgW, 0, "W")}</strong>`);
+            }
+            lines.push(
+              `Comp run: <strong>${fmtNum(m.runH, 2, "h")}</strong> • Coverage: <strong>${fmtNum(m.covPct, 1, "%")}</strong>`
+            );
+            return lines.join("<br>");
+          },
+        },
+        legend: {
+          type: "scroll",
+          top: 0,
+          textStyle: { color: theme.muted, fontSize: 11 },
+        },
+        grid: { left: 56, right: 32, top: 48, bottom: 48 },
+        xAxis: {
+          type: "value",
+          scale: true,
+          name: "Outdoor B3 (°C)",
+          nameLocation: "middle",
+          nameGap: 28,
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        yAxis: {
+          type: "value",
+          min: 0,
+          name: bucketUnit,
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        series,
+      },
+      { notMerge: true }
+    );
+    return fit;
   }
 
   renderFouling(fouling, { tz = "UTC" } = {}) {
