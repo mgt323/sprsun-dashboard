@@ -100,7 +100,8 @@ function showBanner(message, { isError = false } = {}) {
   const txt = $("error-banner-text");
   if (!el || !txt) return;
   bannerMessage = message;
-  txt.textContent = message();
+  const text = message();
+  if (txt.textContent !== text) txt.textContent = text;
   el.classList.remove("is-hidden");
   el.classList.toggle("is-error", isError);
 }
