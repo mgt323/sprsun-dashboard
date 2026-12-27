@@ -2,12 +2,12 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-3.4/ui-rework`
-- **Current phase:** Phase 3.4 — Dashboard UI rework (Steps 1 and 2 verified offline; not deployed)
+- **Active branch:** `main`
+- **Current phase:** Phase 3.4 merged (`PR #7`); planning Phase 4a (Configuration Map, RO)
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
 - **Last updated:** `2026-12-27`
 
-## 2. Project Roadmap (Phases 0–4)
+## 2. Project Roadmap (Phases 0–5)
 
 | Phase | Scope | Status | Key Artifacts / Exit Criteria |
 | :--- | :--- | :--- | :--- |
@@ -18,7 +18,11 @@
 | **Phase 3.1 — UI Simplification, Operating State & Energy Temperature Profile** | FW 2325 register metadata updates (`FC03@207/208/309`, `FC02@0/1/7/8/9/178/179/180/183`, kept `verified: false`), `energy/state.py` (`classify_operating_state`, `compute_dhw_trend_c_per_h`), 3-min post-defrost soak exclusion in `query_fouling_daily()`, simplified Overview (4 KPIs, 6 actuator pills, `<details>` drawer, 3 synced charts with toggleable Heating/Defrost bands + dedicated `ΔT K` chart, `FC02` moved to Diagnostics), and `GET /api/v1/energy/temperature-profile` powering side-by-side Active Heating Power & Daily Energy Signature charts. | **Done** *(Live-Verified / PR #4)* | `docs/designs/phase3_1_ui_deslop_and_telemetry_fixes.md`, `src/sprsun_monitor/energy/state.py`, `src/sprsun_monitor/api/{routes,schemas}.py`, `src/sprsun_monitor/api/static/`, `tests/test_timescaledb_integration.py`. |
 | **Phase 3.2 — Polish Localization & Live `PL \| EN` Switcher** | Strictly frontend-only localization adding `api/static/i18n.js` (`pl` default persisted in `localStorage`, cached `Intl` decimal comma/dot, date & Polish plural formatters, HVAC glossary keeping `Defrost` untranslated), static `index.html` Polish initial markup + `data-i18n*` annotations, compact `PL \| EN` top-bar switcher, dynamic ECharts `legend.selected` keying, and cache-only re-rendering without API refetches. | **Done** *(Live-Verified)* | `src/sprsun_monitor/api/static/{i18n.js,index.html,styles.css,charts.js,app.js}`, `tests/test_api.py`. |
 | **Phase 3.3 — Open-Meteo Weather & Estimated COP / Carnot Analytics** | Isolated `weather` container (`sprsun weather`) polling Open-Meteo hourly (`icon_seamless`, `past_days=7`, `forecast_days=3`) into additive PostgreSQL table `weather_hourly` (`002_weather_hourly.sql`), side-effect-free frost-risk + hydraulic COP/eSCOP + flow-independent Carnot physics (`energy/cop.py`), and backward-compatible read-only API extensions (`/api/v1/weather`, `live.{cop,weather}`, `energy`, `energy/temperature-profile`, `metadata`). | **Done** *(Live-Verified)* | `docs/designs/phase3_3_weather_and_cop.md`, `src/sprsun_monitor/weather/`, `src/sprsun_monitor/energy/cop.py`, `src/sprsun_monitor/storage/migrations/002_weather_hourly.sql`, `tests/test_{cop_and_frost,weather_service}.py`. |
-| **Phase 4 — Analytics & AI Diagnostics** | Cycling/defrost/efficiency analysis, interactive `power_calibration` tuning / what-if previews hosted in the FastAPI web app, AI diagnostic reports & recommendations, and optional lightweight Python webhook alerts (with optional future thermal/COP modeling or physical DIN meter / smart-plug integration via `ext_power_w` / `ext_energy_kwh`). | **Planned** | `analytics/` package, FastAPI calibration/diagnostic endpoints & views, calibrated `power_calibration` constants, optional webhook alerting. |
+| **Phase 3.4 — Dashboard UI Rework & Animated Circuit** | Graphite instrument console (dark default, persisted light theme), animated series glycol schematic (pump rotor and heat-flow arrows reverse during defrost; labels/icons replace sensor codes), localized COP/SCOP/Carnot and weather widgets, cached 48 h frost-risk forecast, token-based ECharts theming, separate loading/missing/stale/paused states, and offline/i18n asset checks (`tests/test_static_assets.py`). | **Done** *(merged / PR #7)* | `src/sprsun_monitor/api/static/{index.html,styles.css,app.js,charts.js,widgets.js,schematic.js,i18n.js}`, `tests/test_static_assets.py`. |
+| **Phase 4a — Configuration Map (RO)** | Read and map Carel setpoint/config registers (`FC01`/`FC03`: heating curve, differentials/hysteresis, pump mode, defrost, RTC, `Timezone`), complete `config_snapshots`, read-only Settings tab in the UI. *Role:* Zero risk; resolves the `Timezone` question and builds the parameter catalog for 4b and AI. | **Planned** | Expanded `config/registers.yaml`, full `config_snapshots`, read-only Settings UI tab. |
+| **Phase 4b — Write Gateway (Backend + CLI)** | Write authorization, command queue in `poller`, `allowlist` of verified registers, *read-after-write* verification, `control_audit_log`, power/COP calibration editing in DB, CLI command (`sprsun set`). *Role:* Rigorous verification of Modbus writes under controlled conditions before exposing control in the browser. | **Planned** | Write-gated gateway & queue, `control_audit_log` migration, `sprsun set` CLI, read-after-write checks. |
+| **Phase 4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, and change history. *Role:* Convenient control over LAN/Tailscale and a ready execution path for AI recommendations. | **Planned** | Control session UI, setpoint & calibration forms, confirmation modal, audit history view. |
+| **Phase 5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched telemetry, periodic reports, and concrete setpoint adjustment proposals with rationale, optionally approved through the 4c modal. *Role:* Pure analytics layer built on mature data and a finalized control contract. | **Planned** | `analytics/` package, periodic diagnostic reports, setpoint recommendations (optional 4c approval hook). |
 
 ## 3. Physical System & Ground-Truth Topology
 
@@ -69,6 +73,11 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-27 — Phase 3.4 merged, CI workflow & roadmap split (4a–4c, 5)
+
+- **Completed:** Merged `phase-3.4/ui-rework` via PR #7 (`9a0ef02`, including animated defrost pump-spin reversal `05bf626` and label/icon polish `e848782`), cleaned up `README.md` (`2ead8b8`), added GitHub Actions CI workflow (`.github/workflows/ci.yml`, `4f4f874`) running `ruff`, offline `pytest`, and `uv build --wheel`, and split the former Phase 4 roadmap into **4a** (Configuration Map, RO), **4b** (Write Gateway, Backend + CLI), **4c** (Control & Calibration UI), and **5** (Analytics & AI Recommendations).
+- **Decisions / Caveats:** All current code on `main` remains strictly read-only (`FC01`–`FC04` + AST zero-write guard). Controlled Modbus writes are gated behind Phase 4a mapping and Phase 4b `allowlist` / *read-after-write* / `control_audit_log` design.
 
 ### 2026-12-27 — Phase 3.4 Step 2: forecast, charts and state handling
 

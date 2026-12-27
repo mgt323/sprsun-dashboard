@@ -120,4 +120,7 @@ uv run pytest -m integration -v
 | **3.2** | Polish default localization & live `PL \| EN` switcher | Done (merged) |
 | **3.3** | Open-Meteo `weather` service, frost risk, estimated COP / Carnot analytics | Done (merged) |
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
-| **4** | Multivariate analytics, interactive calibration tuning, AI diagnostics & alerts | Planned |
+| **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Planned |
+| **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Planned |
+| **4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, change history | Planned |
+| **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
