@@ -3,7 +3,7 @@
 ## 1. Current Snapshot
 
 - **Active branch:** `phase-3.4/ui-rework`
-- **Current phase:** Phase 3.4 — Dashboard UI rework (Step 1 verified offline; Step 2 pending; no deployment)
+- **Current phase:** Phase 3.4 — Dashboard UI rework (Steps 1 and 2 verified offline; not deployed)
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
 - **Last updated:** `2026-12-27`
 
@@ -69,6 +69,13 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-27 — Phase 3.4 Step 2: forecast, charts and state handling
+
+- **Completed:** Separate loading, missing, stale and paused states; translated banners; tail merge guarded by window and model; cached 48 h forecast from `/api/v1/weather`; legend and zoom retention across redraws; token-based ECharts theming; chart accessible names; `tests/test_static_assets.py` (PL/EN keys, offline-only assets).
+- **Offline verification:** Ruff clean; 88 tests passed including the read-only guard, 4 integration tests deselected. The real FastAPI app over synthetic in-memory data was checked at 1440×900 and 375×812: four tabs in both themes and languages with no horizontal overflow or refetch on language/theme change, no external requests, keyboard focus, reduced motion, local midnight, model switching, forecast failure/partial/empty, pause and zoom retention.
+- **Not verified:** A cold start with `/api/v1/live` failing from the first request (the same error path was exercised after load). No check against the real database, no deployment, no live hardware queries, no container changes.
+- **Next:** Review, then deploy only after approval with `docker compose build api; if ($?) { docker compose up -d --no-deps api }`.
 
 ### 2026-12-27 — Phase 3.4 Step 1: dashboard and live operating view
 
