@@ -3,7 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
+  <script>
+    try {
+      if (localStorage.getItem("sprsun_theme") === "light") document.documentElement.dataset.theme = "light";
+    } catch { /* Storage is optional. */ }
+  </script>
   <title>Monitor pompy ciepła Sprsun</title>
   <link rel="modulepreload" href="/static/i18n.js">
   <link rel="stylesheet" href="/static/styles.css">
@@ -11,6 +16,9 @@
 <body>
   <header class="topbar">
     <div class="topbar-row">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 15h18a5 5 0 1 0-5-5M8 21h23a5 5 0 1 0-4.8-6.5M4 27h16a4.5 4.5 0 1 1-4.5 4.5"/>
+      </svg>
       <div class="brand">
         <h1 class="brand-title" id="device-title">Monitor pompy ciepła Sprsun</h1>
         <p class="brand-sub" id="device-subtitle" data-i18n="brand.subtitleLoading">Ładowanie metadanych…</p>
@@ -20,9 +28,39 @@
         <span class="pill pill-muted" id="status-pill" data-i18n="status.connecting" data-i18n-title="status.ageTitle" title="Wiek ostatniej próbki telemetrii">Łączenie…</span>
         <span class="pill pill-muted" id="tz-pill" data-i18n-title="status.tzTitle" title="Strefa czasowa wyświetlania">UTC</span>
       </div>
+      <div class="control-actions">
+        <div class="control-group" role="group" data-i18n-aria-label="controls.modelAria" aria-label="Model mocy sprężarki" id="model-group">
+          <button type="button" class="btn-seg is-active" data-model="vi" data-i18n-title="controls.viTitle" title="Model 3-fazowy VI (U·I·cos φ)">VI</button>
+          <button type="button" class="btn-seg" data-model="direct" data-i18n-title="controls.directTitle" title="Model bezpośredni Direct (FC03@333, krok 0,1 kW)">Direct</button>
+        </div>
+        <button type="button" class="btn-outline" id="pause-btn" aria-pressed="false" data-i18n="controls.pause" data-i18n-title="controls.pauseTitle">Pauza</button>
+        <button type="button" class="btn-outline" id="refresh-btn" data-i18n-title="controls.refreshTitle" data-i18n-aria-label="controls.refresh">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="preferences">
+        <div class="control-group control-group-lang" role="group" id="lang-group" data-i18n-aria-label="controls.langGroup" aria-label="Język interfejsu">
+          <button type="button" class="btn-seg is-active" data-lang="pl" aria-pressed="true">PL</button>
+          <button type="button" class="btn-seg" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button type="button" class="btn-outline" id="theme-btn" aria-pressed="false" data-i18n-aria-label="controls.lightTheme" data-i18n-title="controls.lightTheme">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+            <path class="moon" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
+          </svg>
+        </button>
+      </div>
     </div>
+  </header>
 
-    <div class="controls-bar" role="toolbar" data-i18n-aria-label="controls.toolbarAria" aria-label="Sterowanie panelem">
+  <main class="main-shell">
+    <div class="controls-bar" role="group" data-i18n-aria-label="controls.toolbarAria" aria-label="Sterowanie panelem">
+      <nav class="tabs" role="tablist" data-i18n-aria-label="tabs.aria" aria-label="Sekcje panelu">
+        <button type="button" class="tab-btn is-active" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview" data-i18n="tabs.overview">Przegląd</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy" data-i18n="tabs.energy">Energia</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling" data-i18n="tabs.fouling">Zapychanie ΔT</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics" data-i18n="tabs.diagnostics">Diagnostyka</button>
+      </nav>
       <div class="control-group" role="group" data-i18n-aria-label="controls.presetsAria" aria-label="Zakresy czasu" id="preset-group">
         <button type="button" class="btn-seg" data-preset="6h">6h</button>
         <button type="button" class="btn-seg is-active" data-preset="24h">24h</button>
@@ -32,7 +70,10 @@
         <button type="button" class="btn-seg" data-preset="season" data-i18n="controls.season">Sezon</button>
       </div>
 
-      <form class="custom-range" id="custom-range-form" data-i18n-aria-label="controls.customRangeAria" aria-label="Własny zakres czasu">
+      <button type="button" class="btn-outline" id="range-btn" aria-expanded="false" aria-controls="custom-range-form" data-i18n-aria-label="controls.customRangeAria" data-i18n-title="controls.customRangeAria">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h3"/></svg>
+      </button>
+      <form class="custom-range" id="custom-range-form" hidden data-i18n-aria-label="controls.customRangeAria" aria-label="Własny zakres czasu">
         <label class="sr-only" for="custom-start" data-i18n="controls.startLabel">Czas początkowy</label>
         <input type="datetime-local" id="custom-start" class="input-dt" data-i18n-title="controls.startTitle" title="Początek zakresu (czas lokalny)">
         <span class="range-sep">→</span>
@@ -41,23 +82,7 @@
         <button type="submit" class="btn-outline" id="apply-custom-btn" data-i18n="controls.apply">Zastosuj</button>
       </form>
 
-      <div class="control-group" role="group" data-i18n-aria-label="controls.modelAria" aria-label="Model mocy sprężarki" id="model-group">
-        <button type="button" class="btn-seg is-active" data-model="vi" data-i18n-title="controls.viTitle" title="Model 3-fazowy VI (U·I·cos φ)">VI</button>
-        <button type="button" class="btn-seg" data-model="direct" data-i18n-title="controls.directTitle" title="Model bezpośredni Direct (FC03@333, krok 0,1 kW)">Direct</button>
-      </div>
-
-      <div class="control-actions">
-        <button type="button" class="btn-outline" id="pause-btn" aria-pressed="false" data-i18n="controls.pause" data-i18n-title="controls.pauseTitle" title="Wstrzymaj automatyczne odświeżanie co 25 s">Pauza</button>
-        <button type="button" class="btn-outline" id="refresh-btn" data-i18n="controls.refresh" data-i18n-title="controls.refreshTitle" title="Odśwież bieżący widok">Odśwież</button>
-        <div class="control-group control-group-lang" role="group" id="lang-group" data-i18n-aria-label="controls.langGroup" aria-label="Język interfejsu">
-          <button type="button" class="btn-seg is-active" data-lang="pl" aria-pressed="true">PL</button>
-          <button type="button" class="btn-seg" data-lang="en" aria-pressed="false">EN</button>
-        </div>
-      </div>
     </div>
-  </header>
-
-  <main class="main-shell">
     <div class="banner is-hidden" id="error-banner" role="alert" aria-live="polite">
       <span id="error-banner-text"></span>
       <button type="button" class="banner-close" id="error-banner-close" data-i18n-aria-label="controls.dismissAria" aria-label="Zamknij komunikat">×</button>
@@ -71,15 +96,15 @@
       </article>
 
       <article class="kpi-card" id="kpi-dhw">
-        <div class="kpi-label" data-i18n="kpi.dhwLabel">Zasobnik CWU (B8)</div>
+        <div class="kpi-label" data-i18n="kpi.dhwLabel">Zasobnik CWU</div>
         <div class="kpi-primary" id="kpi-b8"><span id="kpi-b8-val">—</span> <span class="kpi-trend" id="kpi-dhw-trend"></span></div>
-        <div class="kpi-sub" id="kpi-b8-minus-b2">B8 − B2: —</div>
+        <div class="kpi-sub" id="kpi-b8-minus-b2">CWU − Zasilanie: —</div>
       </article>
 
       <article class="kpi-card" id="kpi-outdoor">
-        <div class="kpi-label" data-i18n="kpi.outdoorLabel">Zewnętrzna (B3)</div>
+        <div class="kpi-label" data-i18n="kpi.outdoorLabel">Temperatura zewnętrzna</div>
         <div class="kpi-primary" id="kpi-b3">—</div>
-        <div class="kpi-sub" id="kpi-b3-sub">Parownik (B9): —</div>
+        <div class="kpi-sub" id="kpi-b3-sub">Parownik: —</div>
       </article>
 
       <article class="kpi-card" id="kpi-power">
@@ -89,38 +114,201 @@
       </article>
     </section>
 
-    <nav class="tabs" role="tablist" data-i18n-aria-label="tabs.aria" aria-label="Sekcje panelu">
-      <button type="button" class="tab-btn is-active" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview" data-i18n="tabs.overview">Przegląd</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy" data-i18n="tabs.energy">Energia</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling" data-i18n="tabs.fouling">Zapychanie ΔT</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics" data-i18n="tabs.diagnostics">Diagnostyka i system</button>
-    </nav>
-
     <!-- Tab 1: Overview -->
     <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="live-grid">
+        <article class="panel-card circuit" id="circuit">
+          <div class="circuit-heading">
+            <h2 data-i18n="loop.title">Obieg grzewczy</h2>
+            <span id="heat-direction"></span>
+          </div>
+          <svg id="plant" role="img" aria-labelledby="plant-title plant-desc" viewBox="0 0 820 334">
+            <title id="plant-title" data-i18n="loop.title">Obieg grzewczy</title>
+            <desc id="plant-desc" data-i18n="loop.description"></desc>
+            <defs>
+              <linearGradient id="casing" x2="0" y2="1">
+                <stop stop-color="var(--surface-alt)"/><stop offset="1" stop-color="var(--bg)"/>
+              </linearGradient>
+              <linearGradient id="vessel" x2="0" y2="1">
+                <stop stop-color="var(--hot)" stop-opacity=".28"/>
+                <stop offset="1" stop-color="var(--cold)" stop-opacity=".18"/>
+              </linearGradient>
+              <pattern id="fins" width="5" height="5" patternUnits="userSpaceOnUse">
+                <path d="M0 2h5" stroke="var(--text-muted)" opacity=".35"/>
+              </pattern>
+              <path id="blade" d="M0 0Q-20-21-5-43Q2-51 20-41Q30-35 22-29Q9-21 5 0Z"/>
+              <path id="vane" d="M0 0Q6-2 11-9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+              <path id="arrow" d="M-4-6 4 0-4 6" fill="none" stroke="currentColor" stroke-width="3"/>
+              <path id="feed"/>
+              <path id="distribution"/>
+              <path id="return"/>
+            </defs>
+            <g class="pipe">
+              <use href="#feed"/><use href="#distribution"/><use class="return" href="#return"/>
+              <g class="pulse">
+                <use href="#feed"/><use href="#distribution"/><use class="return" href="#return"/>
+              </g>
+            </g>
+            <g id="glycol-arrows">
+              <use href="#arrow" id="feed-arrow"/><use href="#arrow" id="house-arrow"/>
+              <use href="#arrow" id="return-arrow" class="return"/>
+            </g>
+            <g id="unit">
+              <text x="90" y="-43" class="equipment">Sprsun</text>
+              <text x="90" y="-19" id="unit-air"></text>
+              <rect class="shell" width="180" height="128" rx="10"/>
+              <path d="M14 130h24m104 0h24" stroke="var(--text-muted)" stroke-width="5"/>
+              <rect x="128" y="10" width="42" height="48" rx="3" fill="url(#fins)"/>
+              <g transform="translate(64 64)">
+                <circle r="54" fill="var(--bg)" stroke="var(--text-muted)"/>
+                <g id="fan">
+                  <use href="#blade"/><use href="#blade" transform="rotate(72)"/>
+                  <use href="#blade" transform="rotate(144)"/><use href="#blade" transform="rotate(216)"/>
+                  <use href="#blade" transform="rotate(288)"/>
+                </g>
+                <circle r="10" class="shell"/>
+                <circle r="4" fill="var(--accent)"/>
+              </g>
+              <g id="valve" class="unit-indicator" transform="translate(149 77)">
+                <title data-i18n="loop.defrostIcon">Defrost</title>
+                <path d="M0-7v14M-6-3.5 6 3.5M-6 3.5 6-3.5M-2-5.5 0-3.5 2-5.5M-2 5.5 0 3.5 2 5.5"/>
+              </g>
+              <g id="crank" class="unit-indicator" transform="translate(149 103)">
+                <title data-i18n="loop.crankIcon">Grzałka karteru</title>
+                <path d="M-7 3h14M-5 0c0-2 2-2 2-4s-2-2-2-4M0 0c0-2 2-2 2-4s-2-2-2-4M5 0c0-2 2-2 2-4s-2-2-2-4"/>
+              </g>
+              <text id="crank-load" x="149" y="121"></text>
+              <text x="90" y="155" id="fan-speed"></text>
+            </g>
+            <text id="supply" class="reading"></text>
+            <text id="inlet" class="reading"></text>
+            <g id="circulator">
+              <circle r="21" class="shell"/>
+              <circle r="15" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1"/>
+              <g id="pump-rotor">
+                <use href="#vane"/><use href="#vane" transform="rotate(120)"/><use href="#vane" transform="rotate(240)"/>
+                <circle r="3.5" fill="currentColor"/>
+              </g>
+              <text y="44" data-i18n="loop.pump">Pompa · III</text>
+              <text y="64" class="reading" id="pump-load"></text>
+            </g>
+            <g id="tank">
+              <text x="64" y="-33" class="equipment" data-i18n="loop.tank">CWU · 300 l</text>
+              <text x="64" y="-10" id="tank-temp" class="reading"></text>
+              <rect width="128" height="208" rx="38" class="shell"/>
+              <rect x="6" y="6" width="116" height="196" rx="33" fill="url(#vessel)"/>
+              <path class="pipe" id="upper-coil" d="M0 64h91a10 10 0 0 1 0 20H37a10 10 0 0 0 0 20h91"/>
+              <use href="#upper-coil" class="pulse"/>
+              <path d="M-48 156h137a9 9 0 0 1 0 18H-48" class="collector"/>
+              <g transform="translate(-84 144)">
+                <path d="M0 0h42l-9 40H-9ZM-3 13h42M-6 27h42M14 0 5 40M28 0l-9 40" class="collector"/>
+              </g>
+              <text x="-72" y="203" data-i18n="loop.solar">Promieniowanie</text>
+              <text x="-72" y="222" id="irradiance"></text>
+              <path d="M128 128H97l-5-6-8 12-8-12-8 12-5-6H52" fill="none" stroke="var(--text-muted)" stroke-width="2"/>
+              <text x="64" y="31" data-i18n="loop.heater">Grzałka · 2 kW</text>
+            </g>
+            <g id="home">
+              <path class="shell" d="M0 0 80-52 160 0V136Q160 144 152 144H8Q0 144 0 136Z"/>
+              <path d="M-9 4 80-56 169 4" stroke="var(--text-muted)" stroke-width="3" fill="none"/>
+              <text x="80" y="-9" class="equipment" data-i18n="loop.house">Dom</text>
+              <rect x="24" y="17" width="112" height="53" rx="6" fill="var(--surface-alt)" stroke="var(--text-muted)"/>
+              <path d="M36 26v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35m11-35v35" class="radiator"/>
+              <path d="M23 92h108a6 6 0 0 1 0 12H29a6 6 0 0 0 0 12h108" class="floor"/>
+            </g>
+          </svg>
+          <dl class="unit-readings">
+            <div><dt data-i18n="loop.compressor">Sprężarka</dt><dd id="rpm-comp">—</dd></div>
+            <div><dt data-i18n="loop.electrical">Pobór mocy</dt><dd id="watts">—</dd></div>
+            <div><dt data-i18n="loop.thermal">Ciepło · szac.</dt><dd id="heat-kw">—</dd></div>
+            <div><dt data-i18n="loop.cop">COP · szac.</dt><dd id="unit-cop">—</dd></div>
+          </dl>
+        </article>
+        <div class="widget-stack">
+          <article class="panel-card widget" aria-labelledby="efficiency-title">
+            <header>
+              <h2 id="efficiency-title" data-i18n="cop.title">Sprawność</h2>
+              <span class="badge estimate" data-i18n="cop.estimate">szac.</span>
+            </header>
+            <dl class="metrics highlights">
+              <div><dt data-i18n="cop.system">COP układu</dt><dd id="cop-system">—</dd></div>
+              <div><dt data-i18n="cop.thermal">Moc cieplna</dt><dd id="cop-thermal">—</dd></div>
+              <div><dt data-i18n="cop.today">SCOP dziś</dt><dd id="cop-today">—</dd></div>
+            </dl>
+            <details class="widget-detail" open>
+              <summary data-i18n="cop.more">Carnot i założenia</summary>
+              <dl class="metrics">
+                <div><dt data-i18n="cop.compressor">COP sprężarki</dt><dd id="cop-comp">—</dd></div>
+                <div data-i18n-title="cop.limit"><dt data-i18n="cop.carnot">COP Carnota</dt><dd id="cop-carnot" aria-describedby="carnot-note">—</dd></div>
+                <div><dt data-i18n="cop.ratio">COP / Carnot</dt><dd id="cop-ratio">—</dd></div>
+              </dl>
+              <div class="ratio-track" aria-hidden="true"><div id="ratio-fill"></div></div>
+              <span class="sr-only" id="carnot-note" data-i18n="cop.limit"></span>
+              <p class="assumptions" id="cop-assumptions"></p>
+            </details>
+          </article>
+          <article class="panel-card widget" aria-labelledby="weather-title">
+            <header>
+              <h2 id="weather-title" data-i18n="wx.title">Pogoda</h2>
+              <span class="weather-source" id="weather-source">Open-Meteo</span>
+            </header>
+            <p id="weather-status" hidden></p>
+            <dl class="metrics highlights">
+              <div><dt>Open-Meteo</dt><dd id="weather-air">—</dd></div>
+              <div><dt data-i18n="wx.probe">Czujnik pompy</dt><dd id="weather-b3">—</dd></div>
+              <div><dt data-i18n="wx.frost">Ryzyko szronu</dt><dd id="weather-risk">—</dd></div>
+            </dl>
+            <p id="forecast-summary" hidden></p>
+            <details class="widget-detail" open>
+              <summary data-i18n="wx.more">Warunki i prognoza</summary>
+              <dl class="metrics conditions">
+                <div><dt data-i18n="wx.humidity">Wilgotność</dt><dd id="weather-rh">—</dd></div>
+                <div><dt data-i18n="wx.dew">Punkt rosy</dt><dd id="weather-dew">—</dd></div>
+                <div><dt data-i18n="wx.wind">Wiatr</dt><dd id="weather-wind">—</dd></div>
+                <div><dt data-i18n="wx.solar">Promieniowanie</dt><dd id="weather-sun">—</dd></div>
+              </dl>
+              <section class="forecast" aria-labelledby="forecast-title">
+                <h3 id="forecast-title" data-i18n="wx.forecast">Prognoza 48 h</h3>
+                <p id="forecast-status" role="status" hidden></p>
+                <div id="chart-forecast" class="forecast-chart" role="img" data-i18n-aria-label="wx.forecastAria" hidden></div>
+                <p class="forecast-legend">
+                  <span data-i18n="wx.frost">Ryzyko szronu</span>
+                  <span data-level="none" data-i18n="wx.none">Brak</span>
+                  <span data-level="low" data-i18n="wx.low">Niskie</span>
+                  <span data-level="moderate" data-i18n="wx.moderate">Umiarkowane</span>
+                  <span data-level="high" data-i18n="wx.high">Wysokie</span>
+                </p>
+              </section>
+            </details>
+          </article>
+        </div>
+      </div>
       <div class="actuator-strip" id="actuator-strip" data-i18n-aria-label="actuators.aria" aria-label="Stany urządzeń wykonawczych i grzałek">
         <span class="act-pill is-off" id="pill-comp"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Sprężarka: —</span></span>
-        <span class="act-pill is-off" id="pill-pump"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Pompa CO: —</span></span>
+        <span class="act-pill is-off" id="pill-pump"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Pompa: —</span></span>
         <span class="act-pill is-off" id="pill-fan"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Wentylator: —</span></span>
-        <span class="act-pill is-off" id="pill-d03"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Zawór 4D / Defrost (D03): —</span></span>
-        <span class="act-pill is-off" id="pill-d06"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Grzałka karteru (D06): —</span></span>
-        <span class="act-pill is-off" id="pill-d05"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Grzałka tacy (D05): —</span></span>
+        <span class="act-pill is-off" id="pill-d03"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Zawór 4D / Defrost: —</span></span>
+        <span class="act-pill is-off" id="pill-d06"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Grzałka karteru: —</span></span>
+        <span class="act-pill is-off" id="pill-d05"><span class="act-dot" aria-hidden="true"></span><span class="act-text">Grzałka tacy: —</span></span>
       </div>
 
       <details class="tech-drawer" id="tech-drawer">
-        <summary data-i18n="drawer.summary">Parametry chłodnicze i sterownika</summary>
+        <summary>
+          <svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          <span data-i18n="drawer.summary">Parametry chłodnicze i sterownika</span>
+        </summary>
         <dl class="tech-grid">
-          <div class="tech-item"><dt data-i18n="drawer.b4">Gaz tłoczny (B4)</dt><dd id="tech-b4">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.b5">Gaz ssawny (B5)</dt><dd id="tech-b5">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.b6">Ciśnienie tłoczenia (B6)</dt><dd id="tech-b6">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.b7">Ciśnienie ssania (B7)</dt><dd id="tech-b7">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.b9">Parownik (B9)</dt><dd id="tech-b9">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.b4">Gaz tłoczny</dt><dd id="tech-b4">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.b5">Gaz ssawny</dt><dd id="tech-b5">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.b6">Ciśnienie tłoczenia</dt><dd id="tech-b6">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.b7">Ciśnienie ssania</dt><dd id="tech-b7">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.b9">Parownik</dt><dd id="tech-b9">—</dd></div>
           <div class="tech-item"><dt data-i18n="drawer.evap">Parowanie</dt><dd id="tech-evap">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.shSuction">Przegrzanie ssania (FC03@211)</dt><dd id="tech-sh-suction">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.shDischarge">Przegrzanie tłoczenia (FC03@208)</dt><dd id="tech-sh-discharge">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.eevMain">Zawór EEV główny (207)</dt><dd id="tech-eev-main">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.eevEvi">Zawór EEV EVI (309)</dt><dd id="tech-eev-evi">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.unitStatus">Status jednostki (217)</dt><dd id="tech-unit-status">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.shSuction">Przegrzanie ssania</dt><dd id="tech-sh-suction">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.shDischarge">Przegrzanie tłoczenia</dt><dd id="tech-sh-discharge">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.eevMain">Zawór EEV główny</dt><dd id="tech-eev-main">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.eevEvi">Zawór EEV wtryskowy</dt><dd id="tech-eev-evi">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.unitStatus">Status jednostki</dt><dd id="tech-unit-status">—</dd></div>
           <div class="tech-item tech-item-wide"><dt data-i18n="drawer.powerBreakdown">Rozbicie mocy chwilowej</dt><dd id="tech-power-breakdown">—</dd></div>
         </dl>
       </details>
@@ -129,7 +317,7 @@
         <div class="panel-header">
           <div>
             <h2 data-i18n="overview.tempsTitle">Temperatury (°C)</h2>
-            <p class="panel-note" data-i18n="overview.tempsNote">B2, B1, B8 i B3 na wspólnej osi °C • Pasma: Grzanie (pomarańczowy), Defrost (niebieski), Wyłączona (szary), Czuwanie (brak)</p>
+            <p class="panel-note" data-i18n="overview.tempsNote">Zasilanie, powrót, CWU i zewnętrzna · Pasma: Grzanie, Defrost, Wyłączona</p>
           </div>
           <div class="panel-tools">
             <span class="badge" id="telemetry-res-badge">raw</span>
@@ -150,34 +338,34 @@
             </label>
             <label class="inline-check">
               <input type="checkbox" id="toggle-refrigerant">
-              <span data-i18n="overview.refrigToggle">B9 i układ chłodniczy</span>
+              <span data-i18n="overview.refrigToggle">Parownik i układ chłodniczy</span>
             </label>
           </div>
         </div>
-        <div class="chart-box chart-tall" id="chart-temps"></div>
+        <div class="chart-box chart-tall" id="chart-temps" role="img" data-i18n-aria-label="charts.tempsAria" aria-label="Wykres temperatur w czasie"></div>
       </div>
 
       <div class="panel-card">
         <div class="panel-header">
           <div>
             <h2 data-i18n="overview.deltaTTitle">ΔT hydrauliczne (K)</h2>
-            <p class="panel-note" data-i18n="overview.deltaTNote">Zasilanie minus powrót (B2 − B1) z linią odniesienia 0 K i pasmami pracy; B8 − B2 w legendzie</p>
+            <p class="panel-note" data-i18n="overview.deltaTNote">Zasilanie minus powrót z linią 0 K i pasmami pracy · różnica CWU w legendzie</p>
           </div>
         </div>
-        <div class="chart-box chart-compact" id="chart-delta-t"></div>
+        <div class="chart-box chart-compact" id="chart-delta-t" role="img" data-i18n-aria-label="charts.deltaTAria" aria-label="Wykres ΔT hydraulicznego w czasie"></div>
       </div>
 
       <div class="panel-card">
         <div class="panel-header">
           <div>
             <h2 data-i18n="overview.powerTitle">Moc i modulacja</h2>
-            <p class="panel-note" data-i18n="overview.powerNote">Warstwowa moc wirtualna (W) i obroty sprężarki (rps); Status jednostki (217) domyślnie ukryty</p>
+            <p class="panel-note" data-i18n="overview.powerNote">Warstwowa moc wirtualna (W) i obroty sprężarki (rps)</p>
           </div>
           <div class="panel-tools">
-            <span class="badge badge-candidate" id="candidate-overlay-badge" data-i18n="overview.candidateBadge">Status jednostki (217) [?]</span>
+            <span class="badge badge-candidate" id="candidate-overlay-badge" data-i18n="overview.candidateBadge">Status jednostki [?]</span>
           </div>
         </div>
-        <div class="chart-box" id="chart-power"></div>
+        <div class="chart-box" id="chart-power" role="img" data-i18n-aria-label="charts.powerAria" aria-label="Wykres mocy i obrotów sprężarki"></div>
       </div>
     </section>
 
@@ -210,7 +398,7 @@
             </label>
           </div>
         </div>
-        <div class="chart-box chart-tall" id="chart-energy"></div>
+        <div class="chart-box chart-tall" id="chart-energy" role="img" data-i18n-aria-label="charts.energyAria" aria-label="Wykres zużycia energii w okresach"></div>
       </div>
 
       <div class="energy-scatter-grid">
@@ -218,20 +406,20 @@
           <div class="panel-header">
             <div>
               <h2 data-i18n="energy.activePowerTitle">Moc grzania a temp. zewnętrzna</h2>
-              <p class="panel-note" id="active-power-note">Aktywne grzanie (okna 15m, bez defrostu + 3 min) • Kolor = Powrót B1 (°C)</p>
+              <p class="panel-note" id="active-power-note">Aktywne grzanie (okna 15m, bez defrostu + 3 min) · Kolor: Powrót (°C)</p>
             </div>
             <div class="panel-tools">
               <span class="badge" id="active-power-bucket-badge">15m</span>
             </div>
           </div>
-          <div class="chart-box chart-scatter" id="chart-active-power"></div>
+          <div class="chart-box chart-scatter" id="chart-active-power" role="img" data-i18n-aria-label="charts.activePowerAria" aria-label="Wykres mocy względem temperatury zewnętrznej"></div>
         </div>
 
         <div class="panel-card">
           <div class="panel-header">
             <div>
               <h2 data-i18n="energy.dailySigTitle">Sygnatura energetyczna (dobowa)</h2>
-              <p class="panel-note" id="daily-sig-note" data-i18n="energy.dailySigNote">Energia dobowa a czysta śr. dobowa B3 (°C)</p>
+              <p class="panel-note" id="daily-sig-note" data-i18n="energy.dailySigNote">Energia dobowa a średnia temperatura zewnętrzna (°C)</p>
             </div>
             <div class="panel-tools">
               <div class="control-group control-group-sm" role="group" data-i18n-aria-label="energy.metricAria" aria-label="Metryka sygnatury dobowej" id="daily-sig-metric-group">
@@ -241,7 +429,7 @@
               <span class="badge is-hidden" id="daily-sig-status"></span>
             </div>
           </div>
-          <div class="chart-box chart-scatter" id="chart-daily-signature"></div>
+          <div class="chart-box chart-scatter" id="chart-daily-signature" role="img" data-i18n-aria-label="charts.dailySigAria" aria-label="Wykres energii dobowej względem temperatury zewnętrznej"></div>
         </div>
       </div>
     </section>
@@ -252,7 +440,7 @@
         <div class="panel-header">
           <div>
             <h2 data-i18n="fouling.title">Trend ΔT (zapychanie wymiennika)</h2>
-            <p class="panel-note" data-i18n="fouling.note">Ustalone grzanie (sprężarka &gt; 0, U &gt; 0, pompa &gt; 0, wentylator &gt; 0, B2 &gt; B1, B2 ≥ B8 − 0,5 °C, bez defrostu + 3 min po defroście) dla stałego biegu 3 pompy CO</p>
+            <p class="panel-note" data-i18n="fouling.note">Ustalone grzanie (bez defrostu i oddawania CWU) dla stałego biegu 3 pompy obiegu</p>
           </div>
           <div class="panel-tools">
             <label class="inline-select">
@@ -261,7 +449,7 @@
             </label>
           </div>
         </div>
-        <div class="chart-box chart-tall" id="chart-fouling"></div>
+        <div class="chart-box chart-tall" id="chart-fouling" role="img" data-i18n-aria-label="charts.foulingAria" aria-label="Wykres trendu ΔT wymiennika"></div>
       </div>
     </section>
 
@@ -285,13 +473,13 @@
             <span class="badge" id="diag-bucket-badge">1h</span>
           </div>
         </div>
-        <div class="chart-box" id="chart-diagnostics"></div>
+        <div class="chart-box" id="chart-diagnostics" role="img" data-i18n-aria-label="charts.diagnosticsAria" aria-label="Wykres jakości połączenia"></div>
       </div>
 
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2 data-i18n="diag.relaysTitle">Wejścia i przekaźniki FC02</h2>
+            <h2 data-i18n="diag.relaysTitle">Wejścia i przekaźniki</h2>
             <p class="panel-note" id="relays-subtitle" data-i18n="diag.relaysNote">Przebiegi schodkowe 0/1 dla 6h/24h; % aktywnych próbek dla 7d+</p>
           </div>
           <div class="panel-tools">
@@ -302,7 +490,7 @@
             </label>
           </div>
         </div>
-        <div class="chart-box chart-relays" id="chart-relays"></div>
+        <div class="chart-box chart-relays" id="chart-relays" role="img" data-i18n-aria-label="charts.relaysAria" aria-label="Wykres stanów wejść i przekaźników"></div>
       </div>
 
       <div class="panel-card">
@@ -332,7 +520,7 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2 data-i18n="diag.snapshotsTitle">Zmiany konfiguracji (config_snapshots)</h2>
+            <h2 data-i18n="diag.snapshotsTitle">Zmiany konfiguracji</h2>
             <p class="panel-note" data-i18n="diag.snapshotsNote">Zrzuty przy starcie, zmianach parametrów i audytach co 24 h</p>
           </div>
           <div class="panel-tools">
@@ -366,7 +554,7 @@
         <div class="panel-header">
           <div>
             <h2 data-i18n="diag.calTitle">Aktywna kalibracja mocy (tylko do odczytu)</h2>
-            <p class="panel-note" id="calibration-meta" data-i18n="diag.calNote">Stałe modelu wirtualnej mocy z tabeli power_calibration</p>
+            <p class="panel-note" id="calibration-meta" data-i18n="diag.calNote">Stałe modelu wirtualnej mocy</p>
           </div>
         </div>
         <div class="table-wrap">

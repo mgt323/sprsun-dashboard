@@ -1,5 +1,5 @@
 /**
- * Phase 3/3.2 Sprsun Dashboard state controller.
+ * Sprsun Dashboard state controller.
  * - Metadata-first bootstrap (/api/v1/metadata + /api/v1/calibration)
  * - 25 s incremental tail polling on 6h/24h raw presets with deduplication & fallback
  * - Active-circulation DHW tank-bleed highlight (B8 - B2 > 0.5 C && pump_output_pct > 0)
@@ -9,6 +9,8 @@
 
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
+import { createSchematic } from "/static/schematic.js";
+import { initWidgetDetails, renderEfficiency, renderForecast, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
   applyDomTranslations,
@@ -37,6 +39,7 @@ const PRESET_MS = {
   season: 180 * 86400 * 1000,
 };
 
+const FORECAST_RETRY_MS = 5 * 60_000;
 const TAIL_RESYNC_GAP_MS = 10 * 60 * 1000;
 const TODAY_ENERGY_REFRESH_MS = 5 * 60 * 1000;
 const RAW_MAX_SPAN_MS = 48 * 3600 * 1000;
@@ -67,6 +70,8 @@ const state = {
   paused: false,
   liveCache: null,
   todayEnergyKwh: undefined, // number | null | "zero"
+  todayScop: null,
+  todayDate: null,
   telemetryCache: null, // Latest full/merged TelemetryResponse
   telemetryCacheKey: null,
   energyCache: null,
@@ -80,15 +85,23 @@ const state = {
   lastLiveTs: null,
   lastTodayEnergyWallMs: 0,
   pollTimerId: null,
+  // Hourly outlook with its own cadence, independent of the history range.
+  forecast: { rows: null, failed: false, attemptMs: 0 },
 };
 
 const $ = (id) => document.getElementById(id);
+const renderSchematic = createSchematic($("circuit"));
+
+// Kept as a builder so a visible banner follows a later language switch.
+let bannerMessage = null;
 
 function showBanner(message, { isError = false } = {}) {
   const el = $("error-banner");
   const txt = $("error-banner-text");
   if (!el || !txt) return;
-  txt.textContent = message;
+  bannerMessage = message;
+  const text = message();
+  if (txt.textContent !== text) txt.textContent = text;
   el.classList.remove("is-hidden");
   el.classList.toggle("is-error", isError);
 }
@@ -96,6 +109,14 @@ function showBanner(message, { isError = false } = {}) {
 function hideBanner() {
   const el = $("error-banner");
   if (el) el.classList.add("is-hidden");
+}
+
+// A successful history request must not hide an ongoing live telemetry failure.
+let liveError = null;
+
+function clearRequestBanner() {
+  if (liveError) showBanner(liveError, { isError: true });
+  else hideBanner();
 }
 
 function statusLabel(err) {
@@ -195,7 +216,13 @@ function setActuatorPill(id, label, active, { isDefrost = false } = {}) {
   el.classList.toggle("is-off", !active);
 }
 
+function renderCopWidget() {
+  const live = state.liveCache;
+  renderEfficiency(live?.has_data ? live.cop : null, state.metadata?.cop_estimation, state.todayScop);
+}
+
 function renderTodayEnergy() {
+  renderCopWidget();
   const el = $("kpi-today-kwh");
   if (!el) return;
   if (state.todayEnergyKwh === undefined) {
@@ -211,6 +238,13 @@ function renderTodayEnergy() {
 
 function renderLiveKpis(live) {
   state.liveCache = live;
+  renderSchematic(live, state.paused);
+  renderCopWidget();
+  // Open-Meteo may still be fresh when the controller has no telemetry.
+  renderWeather(live?.weather, live?.has_data ? live.temperatures?.outdoor_temp_c : null, {
+    model: state.metadata?.weather?.model,
+    loading: !live,
+  });
   const statePill = $("operating-state-pill");
   const pill = $("status-pill");
   const dhwCard = $("kpi-dhw");
@@ -227,8 +261,9 @@ function renderLiveKpis(live) {
       statePill.className = "pill pill-state-offline";
     }
     if (pill) {
-      pill.textContent = t("status.noTelemetry");
-      pill.className = "pill pill-warn";
+      // `null` means no response yet; a response without data is a real gap.
+      pill.textContent = t(live ? "status.noTelemetry" : "status.connecting");
+      pill.className = `pill ${live ? "pill-warn" : "pill-muted"}`;
     }
     $("kpi-b2-b1").textContent = "—";
     $("kpi-delta-t").textContent = "ΔT: —";
@@ -237,7 +272,7 @@ function renderLiveKpis(live) {
       dhwTrend.textContent = "";
       dhwTrend.className = "kpi-trend";
     }
-    $("kpi-b8-minus-b2").textContent = "B8 − B2: —";
+    $("kpi-b8-minus-b2").textContent = t("kpi.dhwDiff", { value: "—" });
     $("kpi-b3").textContent = "—";
     if (b3Sub) b3Sub.textContent = t("kpi.coilSub", { value: "—" });
     $("kpi-total-w").textContent = "—";
@@ -330,7 +365,7 @@ function renderLiveKpis(live) {
         temps.dhw_minus_outlet_c > 0.5
       ? t("kpi.pumpOffNote")
       : "";
-  $("kpi-b8-minus-b2").textContent = `B8 − B2: ${formatUnit(temps.dhw_minus_outlet_c, 1, "K")}${bleedNote}`;
+  $("kpi-b8-minus-b2").textContent = `${t("kpi.dhwDiff", { value: formatUnit(temps.dhw_minus_outlet_c, 1, "K") })}${bleedNote}`;
   if (dhwCard) {
     dhwCard.classList.toggle("kpi-warn", isTankBleed);
   }
@@ -343,7 +378,7 @@ function renderLiveKpis(live) {
       const note = document.createElement("span");
       note.className = "kpi-soak-note";
       note.textContent = t("kpi.defrostSoak");
-      b3Sub.append(note, ` • ${coilText}`);
+      b3Sub.append(note, ` · ${coilText}`);
     } else {
       b3Sub.textContent = coilText;
     }
@@ -446,11 +481,19 @@ function renderLiveKpis(live) {
   });
 }
 
+function currentEnergyDay() {
+  return formatYmd(state.lastLiveTs ? new Date(state.lastLiveTs) : new Date(), state.tz);
+}
+
 async function fetchTodayEnergy() {
-  const anchorDate = state.lastLiveTs ? new Date(state.lastLiveTs) : new Date();
-  // Always keep YYYY-MM-DD (en-CA) for backend query parameters
-  const localDay = formatYmd(anchorDate, state.tz);
+  const localDay = currentEnergyDay();
   const startLocal = `${localDay}T00:00:00`;
+  if (state.todayDate !== localDay) {
+    state.todayDate = localDay;
+    state.todayScop = null;
+    state.todayEnergyKwh = undefined;
+    renderTodayEnergy();
+  }
 
   try {
     const energy = await api.getEnergy(
@@ -463,11 +506,13 @@ async function fetchTodayEnergy() {
       "today-energy"
     );
     if (!energy) return; // Aborted
+    state.todayScop = energy.est_scop ?? null;
     const tot = energy.totals || {};
     state.todayEnergyKwh = energy.model === "vi" ? tot.total_kwh_vi : tot.total_kwh_direct;
     renderTodayEnergy();
     state.lastTodayEnergyWallMs = Date.now();
   } catch (err) {
+    state.todayScop = null;
     if (err instanceof ApiError && err.status === 422) {
       state.todayEnergyKwh = "zero";
       renderTodayEnergy();
@@ -604,26 +649,79 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
   });
 }
 
-async function pollLiveAndTail() {
+async function refreshLive() {
   // Always pass selected model on /api/v1/live
   try {
     const live = await api.getLive({ model: state.model });
-    if (live) {
-      renderLiveKpis(live);
-    }
+    if (!live) return; // Aborted
+    renderLiveKpis(live);
+    if (liveError && bannerMessage === liveError) hideBanner();
+    liveError = null;
   } catch (err) {
-    if (err instanceof ApiError) {
-      showBanner(
-        t("banner.liveFailed", { status: statusLabel(err), detail: err.detail }),
-        { isError: true }
-      );
+    // A rendering bug must not stop startup from loading history and polling.
+    if (!(err instanceof ApiError)) {
+      console.error(err);
+      return;
     }
+    renderLiveKpis(state.liveCache ? { ...state.liveCache, is_stale: true } : { has_data: false });
+    liveError = () => t("banner.liveFailed", { status: statusLabel(err), detail: err.detail });
+    showBanner(liveError, { isError: true });
   }
+}
+
+function renderForecastPanel() {
+  // ECharts needs a visible container; other tabs redraw it on return.
+  if (state.activeTab !== "overview") return;
+  const weather = state.metadata?.weather;
+  const rows = renderForecast({
+    rows: state.forecast.rows,
+    failed: state.forecast.failed,
+    configured: weather?.location_configured !== false,
+    refreshMs: (weather?.poll_interval_s || 3600) * 1000,
+  }, state.tz);
+  charts.renderForecast(rows, { tz: state.tz });
+}
+
+async function refreshForecast({ force = false } = {}) {
+  const interval = state.forecast.failed
+    ? FORECAST_RETRY_MS
+    : (state.metadata?.weather?.poll_interval_s || 3600) * 1000;
+  if (!force && (state.paused || Date.now() - state.forecast.attemptMs < interval)) return;
+  state.forecast.attemptMs = Date.now();
+  try {
+    const res = await api.getWeatherForecast({ tz: state.tz });
+    if (!res) return; // Superseded
+    state.forecast.rows = res.forecast;
+    state.forecast.failed = false;
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    state.forecast.failed = true; // Keep the last good outlook and say so.
+  }
+  renderForecastPanel();
+}
+
+// Temperatures and actuators do not depend on the compressor power model.
+function withoutModelValues(live) {
+  if (!live?.has_data) return live;
+  const power = live.power_w && {
+    ...live.power_w,
+    total_w_vi: null,
+    total_w_direct: null,
+    comp_w_vi: null,
+    comp_w_direct: null,
+  };
+  return { ...live, power_w: power, cop: null, selected_model: state.model };
+}
+
+async function pollLiveAndTail() {
+  refreshForecast();
+  await refreshLive();
 
   if (
     !state.paused &&
     document.visibilityState === "visible" &&
-    Date.now() - state.lastTodayEnergyWallMs >= TODAY_ENERGY_REFRESH_MS
+    (Date.now() - state.lastTodayEnergyWallMs >= TODAY_ENERGY_REFRESH_MS ||
+      state.todayDate !== currentEnergyDay())
   ) {
     fetchTodayEnergy();
   }
@@ -637,15 +735,17 @@ async function pollLiveAndTail() {
     state.lastTelemetryTsMs === null ||
     !state.telemetryCache ||
     state.telemetryCache.resolution !== "raw" ||
+    state.telemetryCache.model !== state.model ||
+    state.telemetryCacheKey !== buildTelemetryCacheKey(state.telemetryRes) ||
     elapsedSinceSync > TAIL_RESYNC_GAP_MS
   ) {
     try {
       await fetchFullOverview({ resetZoom: false });
-      hideBanner();
+      clearRequestBanner();
     } catch (err) {
       if (err instanceof ApiError) {
         showBanner(
-          t("banner.resyncFailed", { status: statusLabel(err), detail: err.detail }),
+          () => t("banner.resyncFailed", { status: statusLabel(err), detail: err.detail }),
           { isError: true }
         );
       }
@@ -681,24 +781,24 @@ async function pollLiveAndTail() {
       preserveZoom: true,
       tz: state.tz,
     });
-    hideBanner();
+    clearRequestBanner();
   } catch (err) {
     if (err instanceof ApiError && err.status === 422) {
       // Fallback to full preset fetch on 422
       try {
         await fetchFullOverview({ resetZoom: false });
-        hideBanner();
+        clearRequestBanner();
       } catch (fallbackErr) {
         if (fallbackErr instanceof ApiError) {
           showBanner(
-            t("banner.refreshFailed", { detail: fallbackErr.detail }),
+            () => t("banner.refreshFailed", { detail: fallbackErr.detail }),
             { isError: true }
           );
         }
       }
     } else if (err instanceof ApiError) {
       showBanner(
-        t("banner.tailFailed", { status: statusLabel(err), detail: err.detail }),
+        () => t("banner.tailFailed", { status: statusLabel(err), detail: err.detail }),
         { isError: true }
       );
     }
@@ -891,7 +991,7 @@ function renderSnapshotsTable(items, fmtTime) {
         const localized = d.key
           ? translateRegisterLabel(d.key, { name: d.name, verified: d.verified }, d.name)
           : d.name;
-        const label = d.key ? `${localized} (${d.address_key})` : localized;
+        const label = localized;
         const oldTxt = formatDecodedValue(d.old_decoded, d.unit);
         const newTxt = formatDecodedValue(d.new_decoded, d.unit);
         chip.textContent = `${label}: ${oldTxt} → ${newTxt}`;
@@ -923,7 +1023,7 @@ function renderCalibrationTable(cal, fmtTime) {
     metaEl.textContent = t("diag.calMetaFmt", {
       name: cal.name,
       updated,
-      notes: cal.notes ? ` • ${cal.notes}` : "",
+      notes: cal.notes ? ` · ${cal.notes}` : "",
     });
   }
   const pairs = [
@@ -1035,6 +1135,7 @@ async function fetchDiagnosticsTab() {
 
 function rerenderActiveTabFromCache() {
   const fmtTime = createLocaleTimeFormatter(state.tz);
+  renderForecastPanel();
   if (state.activeTab === "overview" && state.telemetryCache) {
     updateOverviewBadges(state.telemetryCache);
     charts.renderOverview(state.telemetryCache, state.metadata, {
@@ -1079,9 +1180,8 @@ function setLanguage(lang, { rerender = true } = {}) {
   updatePauseButton();
   renderDeviceSubtitle();
   renderTodayEnergy();
-  if (state.liveCache) {
-    renderLiveKpis(state.liveCache);
-  }
+  renderLiveKpis(state.liveCache);
+  if (bannerMessage) $("error-banner-text").textContent = bannerMessage();
   if (rerender) {
     rerenderActiveTabFromCache();
     requestAnimationFrame(() => charts.resizeAll());
@@ -1110,11 +1210,11 @@ async function loadActiveTab({ resetZoom = false } = {}) {
     } else if (state.activeTab === "diagnostics") {
       await fetchDiagnosticsTab();
     }
-    hideBanner();
+    clearRequestBanner();
   } catch (err) {
     if (err instanceof ApiError) {
       showBanner(
-        t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
+        () => t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
         { isError: true }
       );
     }
@@ -1135,28 +1235,32 @@ function setActiveTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.hidden = panel.id !== `panel-${tab}`;
   });
+  renderForecastPanel();
   loadActiveTab({ resetZoom: false }).then(() => {
     requestAnimationFrame(() => charts.resizeAll());
   });
 }
 
 function setModel(model) {
+  if (model === state.model) return;
   state.model = model;
+  state.todayScop = null;
+  state.todayEnergyKwh = undefined;
+  renderLiveKpis(withoutModelValues(state.liveCache));
+  renderTodayEnergy();
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.model === model);
   });
   // Refresh live KPIs + Today kWh + active tab so VI/Direct never mix
-  api
-    .getLive({ model: state.model })
-    .then((live) => {
-      if (live) renderLiveKpis(live);
-    })
-    .catch(() => {});
+  refreshLive();
   fetchTodayEnergy();
   loadActiveTab({ resetZoom: false });
 }
 
 function setPreset(preset) {
+  $("range-btn").classList.remove("is-active");
+  $("range-btn").setAttribute("aria-expanded", "false");
+  $("custom-range-form").hidden = true;
   state.preset = preset;
   state.customStart = null;
   state.customEnd = null;
@@ -1184,6 +1288,11 @@ function startPollingTimer() {
 
 function bindEvents() {
   $("error-banner-close")?.addEventListener("click", hideBanner);
+  const range = $("custom-range-form");
+  $("range-btn").addEventListener("click", () => {
+    range.hidden = !range.hidden;
+    $("range-btn").setAttribute("aria-expanded", String(!range.hidden));
+  });
 
   $("lang-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-lang]");
@@ -1209,11 +1318,12 @@ function bindEvents() {
     const startVal = $("custom-start").value;
     const endVal = $("custom-end").value;
     if (!startVal) {
-      showBanner(t("banner.customStartRequired"));
+      showBanner(() => t("banner.customStartRequired"));
       return;
     }
     state.customStart = startVal;
     state.customEnd = endVal || null;
+    $("range-btn").classList.add("is-active");
     document.querySelectorAll("#preset-group .btn-seg").forEach((btn) => {
       btn.classList.remove("is-active");
     });
@@ -1223,18 +1333,15 @@ function bindEvents() {
   $("pause-btn")?.addEventListener("click", () => {
     state.paused = !state.paused;
     updatePauseButton();
+    renderSchematic(state.liveCache, true);
     if (!state.paused) {
       pollLiveAndTail();
     }
   });
 
   $("refresh-btn")?.addEventListener("click", () => {
-    api
-      .getLive({ model: state.model })
-      .then((live) => {
-        if (live) renderLiveKpis(live);
-      })
-      .catch(() => {});
+    refreshLive();
+    refreshForecast({ force: true });
     fetchTodayEnergy();
     loadActiveTab({ resetZoom: false });
   });
@@ -1337,16 +1444,26 @@ function bindEvents() {
     }
   });
 
-  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
+  const root = document.documentElement;
+  const themeButton = $("theme-btn");
+  themeButton.setAttribute("aria-pressed", String(root.dataset.theme === "light"));
+  themeButton.addEventListener("click", () => {
+    const theme = root.dataset.theme === "light" ? "dark" : "light";
+    root.dataset.theme = theme;
+    themeButton.setAttribute("aria-pressed", String(theme === "light"));
+    try {
+      localStorage.setItem("sprsun_theme", theme);
+    } catch { /* Still switch themes when browser storage is unavailable. */ }
     rerenderActiveTabFromCache();
   });
 }
 
 async function bootstrap() {
+  initWidgetDetails();
   setLanguage(getLang(), { rerender: false });
   bindEvents();
 
-  let calWarning = null;
+  let calWarning = false;
   const [metaResult, calResult] = await Promise.allSettled([
     api.getMetadata(),
     api.getCalibration(),
@@ -1360,7 +1477,7 @@ async function bootstrap() {
     renderDeviceSubtitle();
     $("tz-pill").textContent = state.tz;
   } else {
-    showBanner(t("banner.metaFailed"), { isError: true });
+    showBanner(() => t("banner.metaFailed"), { isError: true });
   }
 
   if (calResult.status === "fulfilled" && calResult.value) {
@@ -1368,7 +1485,7 @@ async function bootstrap() {
     state.model = calResult.value.default_comp_model || "vi";
   } else {
     state.model = "vi";
-    calWarning = t("banner.calFallback");
+    calWarning = true;
   }
 
   document.querySelectorAll("#model-group .btn-seg").forEach((btn) => {
@@ -1376,20 +1493,13 @@ async function bootstrap() {
   });
 
   if (calWarning) {
-    showBanner(calWarning);
+    showBanner(() => t("banner.calFallback"));
   }
 
-  try {
-    const live = await api.getLive({ model: state.model });
-    if (live) renderLiveKpis(live);
-  } catch (err) {
-    if (err instanceof ApiError) {
-      showBanner(
-        t("banner.liveUnavailable", { status: statusLabel(err), detail: err.detail }),
-        { isError: true }
-      );
-    }
-  }
+  renderCopWidget();
+  renderForecastPanel();
+  refreshForecast({ force: true });
+  await refreshLive();
 
   fetchTodayEnergy();
   await loadActiveTab({ resetZoom: true });
