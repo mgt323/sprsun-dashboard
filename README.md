@@ -1,8 +1,9 @@
-# Sprsun Select CGK-025V3L — Read-Only Discovery & Core Pipeline
+# Sprsun Select CGK-025V3L — Read-Only Monitor & Dashboard
 
-Strictly **read-only** Python 3.13 (`pymodbus`) monitoring toolkit and Phase 2 core pipeline for a
-**Sprsun Select CGK-025V3L** (3-phase, R32, Carel controller, FW 2325) accessed via an
-**Elfin-EW11/EW11A** RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
+Strictly **read-only** Python 3.13 (`pymodbus`) monitoring toolkit, Phase 2 core pipeline, and
+Phase 3 FastAPI + static Apache ECharts dashboard for a **Sprsun Select CGK-025V3L** (3-phase, R32,
+Carel controller, FW 2325) accessed via an **Elfin-EW11/EW11A** RS485↔Modbus TCP gateway
+(`192.168.0.207:502`, Unit ID `1`).
 
 ## Safety Guarantee (Zero Writes)
 
@@ -10,6 +11,8 @@ Strictly **read-only** Python 3.13 (`pymodbus`) monitoring toolkit and Phase 2 c
   `read_discrete_inputs`, `read_holding_registers`, `read_input_registers`).
 - `tests/test_readonly_guard.py` parses every source file under `src/` with `ast` and fails if any
   `write_*`, `mask_write_*`, or `readwrite_*` symbol appears.
+- The Phase 3 FastAPI service exposes `GET`-only routes (verified by `tests/test_api.py`) over a
+  PostgreSQL pool configured with `default_transaction_read_only = on`.
 
 ## Setup
 
