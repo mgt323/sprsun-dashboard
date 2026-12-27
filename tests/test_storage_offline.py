@@ -470,3 +470,78 @@ def test_readonly_repository_bucketed_fc02_fouling_diagnostics_and_snapshots() -
     assert snaps[0].blocks == {}
     assert snaps[0].diff == {"fc3:10": {"old": 1, "new": 2}}
     assert all("blocks" not in sql for sql, _ in snap_pool.executed)
+
+
+def test_readonly_repository_query_energy_temperature_profile() -> None:
+    t_end = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
+    t_start_24h = t_end - timedelta(hours=24)
+    cal_row = (
+        "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+        "vi", t_end, "speed 3",
+    )
+    active_row = (
+        t_start_24h + timedelta(hours=6),
+        0.25, 0.25, 0.3, 0.35, 0.25, 0.1, 0.25, 0.25, 0.0, 0.0, 0.0,
+        36, 0,
+        4.2, 29.5, 58.0,
+    )
+    daily_row = (
+        datetime(2026, 12, 26, 23, 0, 0, tzinfo=UTC),
+        24.0, 12.0, 15.0, 16.0, 12.0, 4.0, 24.0, 24.0, 0.0, 12.0, 0.0,
+        3456, 0,
+        3.1, 2, 14.5,
+    )
+
+    def handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        if "HAVING COUNT(*)" in sql:
+            return [active_row]
+        return [daily_row]
+
+    pool = StubPool(handler)
+    repo = ReadOnlyStorageRepository(pool)
+    profile = repo.query_energy_temperature_profile(
+        t_start_24h, t_end, model="direct", tz="Europe/Warsaw"
+    )
+    # Single pool checkout for calibration + both queries
+    assert pool.checkouts == 1
+    assert profile.bucket_size == "15m"
+    assert profile.model == "direct"
+    assert profile.daily_start == t_end - timedelta(days=30)
+    assert len(profile.active_power) == 1
+    assert profile.active_power[0].clean_outdoor_temp_c == pytest.approx(4.2)
+    assert profile.active_power[0].avg_inlet_temp_c == pytest.approx(29.5)
+    assert profile.active_power[0].avg_total_kw > 0.0
+    assert profile.active_power[0].avg_comp_kw > 0.0
+
+    assert len(profile.daily_signature) == 1
+    day = profile.daily_signature[0]
+    assert day.coverage_pct == pytest.approx(100.0)
+    assert day.is_complete is True
+    assert day.clean_outdoor_temp_c == pytest.approx(3.1)
+    assert day.defrost_count == 2
+    assert day.defrost_minutes == pytest.approx(14.5)
+
+    active_sql, active_params = pool.executed[1]
+    assert "last_defrost_ts" in active_sql
+    assert "INTERVAL '3 minutes'" in active_sql
+    assert "HAVING COUNT(*) >= %s" in active_sql
+    assert active_params[-1] == 5  # min_samples for 15m (<= 7d)
+
+    daily_sql, daily_params = pool.executed[2]
+    # Daily base CTE MUST NOT pre-filter idle/shutdown rows
+    base_section = daily_sql.split("tagged AS")[0]
+    assert "comp_act_speed_rps > 0" not in base_section.split("FROM telemetry_fast")[1]
+    assert "prev_defrost_ts + INTERVAL '10 minutes'" in daily_sql
+    assert "FILTER (" in daily_sql
+    assert daily_params[0] == profile.daily_start - timedelta(minutes=10)
+
+    # > 7d selects 1h (min_samples=10); > 400d caps daily_start at end - 400d
+    pool_long = StubPool(handler)
+    long_profile = ReadOnlyStorageRepository(pool_long).query_energy_temperature_profile(
+        t_end - timedelta(days=450), t_end, model="vi", tz="Europe/Warsaw"
+    )
+    assert long_profile.bucket_size == "1h"
+    assert long_profile.daily_start == t_end - timedelta(days=400)
+    assert pool_long.executed[1][1][-1] == 10

@@ -28,10 +28,13 @@ from sprsun_monitor.energy.state import (
 from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import (
+    ActivePowerBucketPoint,
     ConfigSnapshotRow,
+    DailySignaturePoint,
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
+    EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
     PollDiagnosticRow,
@@ -67,6 +70,7 @@ class FakeReadRepository:
         self.fouling_rows: list[FoulingDayRow] = []
         self.snapshots: list[ConfigSnapshotRow] = []
         self.diagnostics_report: DiagnosticsReport | None = None
+        self.energy_profile: EnergyTemperatureProfile | None = None
         self.last_calls: dict[str, Any] = {}
 
     def _check(self) -> None:
@@ -224,6 +228,30 @@ class FakeReadRepository:
         self._check()
         self.last_calls["config_snapshots"] = (limit, reason)
         return list(self.snapshots)
+
+    def query_energy_temperature_profile(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        model: Literal["vi", "direct"] | None = None,
+        tz: str,
+    ) -> EnergyTemperatureProfile:
+        self._check()
+        self.last_calls["energy_profile"] = (start, end, model, tz)
+        if self.energy_profile is not None:
+            return self.energy_profile
+        return EnergyTemperatureProfile(
+            start=start,
+            end=end,
+            daily_start=min(start, end - timedelta(days=30)),
+            daily_end=end,
+            tz=tz,
+            model=model or self.calibration.default_comp_model,
+            bucket_size="15m",
+            active_power=[],
+            daily_signature=[],
+        )
 
 
 def _sample_row(
@@ -746,3 +774,74 @@ def test_metadata_emits_dec27_register_labels_from_live_yaml() -> None:
     assert "Flow Switch NC" in bits_by_addr[1]["label"]
     assert bits_by_addr[178]["key"] == "di_status_178_pump_mirror_candidate"
     assert bits_by_addr[183]["key"] == "di_status_183_power_on_mirror_candidate"
+
+
+def test_energy_temperature_profile_endpoint(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Empty DB response returns empty lists cleanly
+    empty_res = client.get("/api/v1/energy/temperature-profile?preset=24h")
+    assert empty_res.status_code == 200
+    empty_body = empty_res.json()
+    assert empty_body["active_power"] == []
+    assert empty_body["daily_signature"] == []
+    assert empty_body["bucket_size"] == "15m"
+
+    # Populated response with model=direct forwarding
+    repo.energy_profile = EnergyTemperatureProfile(
+        start=NOW_UTC - timedelta(hours=24),
+        end=NOW_UTC,
+        daily_start=NOW_UTC - timedelta(days=30),
+        daily_end=NOW_UTC,
+        tz="Europe/Warsaw",
+        model="direct",
+        bucket_size="15m",
+        active_power=[
+            ActivePowerBucketPoint(
+                bucket_start=NOW_UTC - timedelta(minutes=30),
+                clean_outdoor_temp_c=4.5,
+                avg_inlet_temp_c=29.2,
+                avg_comp_speed_rps=58.0,
+                avg_total_kw=1.62,
+                avg_comp_kw=1.41,
+                sample_count=36,
+            )
+        ],
+        daily_signature=[
+            DailySignaturePoint(
+                day_start=NOW_UTC - timedelta(days=1),
+                coverage_pct=96.0,
+                is_complete=True,
+                clean_outdoor_temp_c=3.2,
+                total_kwh=18.4,
+                comp_kwh=15.1,
+                comp_run_hours=11.5,
+                defrost_count=2,
+                defrost_minutes=12.0,
+            )
+        ],
+    )
+    res = client.get("/api/v1/energy/temperature-profile?preset=24h&model=direct&tz=Europe/Warsaw")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["model"] == "direct"
+    assert repo.last_calls["energy_profile"][2] == "direct"
+    assert len(body["active_power"]) == 1
+    assert body["active_power"][0]["avg_total_kw"] == pytest.approx(1.62)
+    assert len(body["daily_signature"]) == 1
+    assert body["daily_signature"][0]["defrost_count"] == 2
+
+    # Validation errors match /api/v1/energy
+    assert (
+        client.get("/api/v1/energy/temperature-profile?preset=24h&tz=Invalid/Zone").status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/v1/energy/temperature-profile",
+            params={"preset": "24h", "start": (NOW_UTC - timedelta(hours=6)).isoformat()},
+        ).status_code
+        == 422
+    )
