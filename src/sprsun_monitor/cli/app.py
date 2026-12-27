@@ -23,6 +23,7 @@ from sprsun_monitor.config import (
     DatabaseConfig,
     PollerConfig,
     ScanRange,
+    WeatherConfig,
     parse_range_spec,
     validate_iana_timezone,
 )
@@ -1067,6 +1068,77 @@ def serve(
 
     web_app = create_app(api_cfg=api_cfg, db_cfg=db_cfg)
     uvicorn.run(web_app, host=api_cfg.host, port=api_cfg.port)
+
+
+@app.command()
+def weather(
+    once: Annotated[
+        bool, typer.Option("--once", help="Run migration + single Open-Meteo sync and exit.")
+    ] = False,
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+    poll_interval: Annotated[
+        int | None, typer.Option("--poll-interval", help="Sync interval in seconds.")
+    ] = None,
+    past_days: Annotated[
+        int | None, typer.Option("--past-days", help="Past days to fetch on each sync.")
+    ] = None,
+    forecast_days: Annotated[
+        int | None, typer.Option("--forecast-days", help="Forecast days to fetch (1..7).")
+    ] = None,
+    model: Annotated[
+        str | None, typer.Option("--model", help="Open-Meteo model (e.g. icon_seamless).")
+    ] = None,
+) -> None:
+    """Sync hourly Open-Meteo weather history and forecasts into TimescaleDB."""
+    from pydantic import ValidationError
+
+    from sprsun_monitor.storage.models import StorageUnavailableError
+    from sprsun_monitor.weather import OpenMeteoClient, WeatherClientError, WeatherSyncService
+
+    defaults = WeatherConfig()
+    updates: dict[str, object] = {}
+    if poll_interval is not None:
+        updates["poll_interval_s"] = poll_interval
+    if past_days is not None:
+        updates["past_days"] = past_days
+    if forecast_days is not None:
+        updates["forecast_days"] = forecast_days
+    if model is not None:
+        updates["model"] = model
+    try:
+        weather_cfg = WeatherConfig(**{**defaults.model_dump(), **updates})
+    except ValidationError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    db_cfg = _build_db_config(db_url)
+    with (
+        StorageRepository(
+            db_cfg.build_dsn(),
+            connect_timeout_s=db_cfg.connect_timeout_s,
+            statement_timeout_ms=db_cfg.statement_timeout_ms,
+        ) as repo,
+        OpenMeteoClient(weather_cfg) as client,
+    ):
+        service = WeatherSyncService(client, repo, weather_cfg)
+        if once:
+            try:
+                count = service.sync_once(migrate=True)
+            except (WeatherClientError, StorageUnavailableError) as exc:
+                console.print(f"[red]Weather sync failed:[/red] {exc}")
+                raise typer.Exit(code=1) from exc
+            console.print(
+                f"[green]Weather sync OK[/green] upserted={count} model={weather_cfg.model}"
+            )
+            return
+
+        console.print(
+            f"[green]Starting Open-Meteo weather sync[/green] "
+            f"(model={weather_cfg.model}, interval={weather_cfg.poll_interval_s}s, "
+            f"past={weather_cfg.past_days}d, forecast={weather_cfg.forecast_days}d)."
+        )
+        service.run_forever()
 
 
 @app.command()
