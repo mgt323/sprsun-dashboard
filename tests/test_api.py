@@ -54,6 +54,7 @@ class FakeReadRepository:
         )
         self.latest_telemetry: TelemetryFastRow | None = None
         self.latest_diagnostic: PollDiagnosticRow | None = None
+        self.dhw_trend_samples: list[tuple[datetime, float | None, bool]] = []
         self.raw_rows: list[TelemetryFastRow] = []
         self.bucket_rows: list[TelemetryBucketRow] = []
         self.fouling_rows: list[FoulingDayRow] = []
@@ -83,6 +84,13 @@ class FakeReadRepository:
         self._check()
         self.last_calls["latest_diag_tier"] = tier
         return self.latest_diagnostic
+
+    def fetch_dhw_trend_samples(
+        self, end_ts: datetime, *, window_minutes: int = 60
+    ) -> list[tuple[datetime, float | None, bool]]:
+        self._check()
+        self.last_calls["dhw_trend_samples"] = (end_ts, window_minutes)
+        return list(self.dhw_trend_samples)
 
     def query_telemetry_raw(self, start: datetime, end: datetime) -> list[TelemetryFastRow]:
         self._check()

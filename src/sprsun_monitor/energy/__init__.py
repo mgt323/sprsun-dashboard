@@ -18,16 +18,26 @@ from sprsun_monitor.energy.models import (
     PowerCalibration,
     PowerSample,
 )
+from sprsun_monitor.energy.state import (
+    FC02_D03_DEFROST_BIT,
+    OperatingState,
+    classify_operating_state,
+    compute_dhw_trend_c_per_h,
+)
 
 __all__ = [
+    "FC02_D03_DEFROST_BIT",
     "BasisIntegrals",
     "BasisIntegrator",
     "ComponentEnergy",
     "ComponentPower",
     "EnergyBucket",
     "EnergySummary",
+    "OperatingState",
     "PowerCalibration",
     "PowerSample",
+    "classify_operating_state",
+    "compute_dhw_trend_c_per_h",
     "evaluate_basis_energy",
     "evaluate_instantaneous_power",
     "integrate_jsonl_replay",

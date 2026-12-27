@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import psycopg
@@ -11,6 +11,7 @@ import psycopg_pool
 
 from sprsun_monitor.config import validate_iana_timezone
 from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
+from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.models import (
     ConfigSnapshotRow,
     DiagnosticsBucketRow,
@@ -235,6 +236,36 @@ class ReadOnlyStorageRepository:
 
         return self._run_db(_op)
 
+    def fetch_dhw_trend_samples(
+        self,
+        end_ts: datetime,
+        *,
+        window_minutes: int = 60,
+    ) -> list[tuple[datetime, float | None, bool]]:
+        """Fetch bounded ``(ts, hot_water_temp_c, gap_capped)`` rows for trailing DHW slope."""
+        if window_minutes < 1:
+            raise ValueError(f"window_minutes must be >= 1, got {window_minutes}")
+        end_utc = _ensure_utc(end_ts)
+        start_utc = end_utc - timedelta(minutes=window_minutes)
+
+        def _op(conn: Any) -> list[tuple[datetime, float | None, bool]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT ts, hot_water_temp_c, gap_capped
+                    FROM telemetry_fast
+                    WHERE ts >= %s AND ts <= %s
+                    ORDER BY ts ASC
+                    """,
+                    (start_utc, end_utc),
+                )
+                return [
+                    (_ensure_utc(row[0]), _opt_float(row[1]), bool(row[2]))
+                    for row in cur.fetchall()
+                ]
+
+        return self._run_db(_op)
+
     def query_telemetry_raw(self, start: datetime, end: datetime) -> list[TelemetryFastRow]:
         """Fetch raw `telemetry_fast` rows in ``[start, end)`` ordered ascending by timestamp."""
         start_utc = _ensure_utc(start)
@@ -428,6 +459,8 @@ class ReadOnlyStorageRepository:
 
         start_utc = _ensure_utc(start)
         end_utc = _ensure_utc(end)
+        lookback_start_utc = start_utc - timedelta(minutes=3)
+        d03_bit = FC02_D03_DEFROST_BIT
         raw_load_expr = (
             "motor_power_kw" if model == "direct" else "(motor_voltage_v * motor_current_a)"
         )
@@ -444,14 +477,56 @@ class ReadOnlyStorageRepository:
 
         bands_sql = ",\n    ".join(band_select_parts)
         sql = f"""
-            WITH steady AS (
+            WITH windowed AS (
+                SELECT
+                    ts,
+                    inlet_temp_c,
+                    outlet_temp_c,
+                    outdoor_temp_c,
+                    hot_water_temp_c,
+                    comp_act_speed_rps,
+                    motor_voltage_v,
+                    pump_output_pct,
+                    dc_fan1_feedback_rpm,
+                    dc_fan2_feedback_rpm,
+                    {raw_load_expr} AS raw_load,
+                    BOOL_OR(
+                        (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
+                        OR (
+                            comp_act_speed_rps > 0
+                            AND (
+                                CASE
+                                    WHEN dc_fan2_feedback_rpm IS NOT NULL
+                                      OR dc_fan1_feedback_rpm IS NOT NULL
+                                    THEN COALESCE(
+                                        NULLIF(dc_fan2_feedback_rpm, 0),
+                                        dc_fan1_feedback_rpm,
+                                        0
+                                    )
+                                    ELSE COALESCE(fan_output_pct, 0)
+                                END
+                            ) = 0
+                        )
+                    ) OVER (
+                        ORDER BY ts
+                        RANGE BETWEEN INTERVAL '3 minutes' PRECEDING AND CURRENT ROW
+                    ) AS recent_defrost
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+                  AND (
+                      comp_act_speed_rps > 0
+                      OR (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
+                  )
+            ),
+            steady AS (
                 SELECT
                     time_bucket('1 day', ts, %s) AS day_start,
                     (outlet_temp_c - inlet_temp_c) AS delta_t_c,
                     outdoor_temp_c,
-                    {raw_load_expr} AS raw_load
-                FROM telemetry_fast
+                    raw_load
+                FROM windowed
                 WHERE ts >= %s AND ts < %s
+                  AND NOT COALESCE(recent_defrost, FALSE)
                   AND comp_act_speed_rps > 0
                   AND motor_voltage_v > 0
                   AND pump_output_pct > 0
@@ -467,7 +542,14 @@ class ReadOnlyStorageRepository:
             GROUP BY 1
             ORDER BY 1
         """
-        params: list[Any] = [validated_tz, start_utc, end_utc, *band_params]
+        params: list[Any] = [
+            lookback_start_utc,
+            end_utc,
+            validated_tz,
+            start_utc,
+            end_utc,
+            *band_params,
+        ]
 
         def _op(conn: Any) -> list[FoulingDayRow]:
             with conn.cursor() as cur:

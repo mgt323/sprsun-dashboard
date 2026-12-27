@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from sprsun_monitor.config import FoulingBand
 from sprsun_monitor.energy.models import ComponentPower, EnergySummary, PowerCalibration
+from sprsun_monitor.energy.state import OperatingState
 from sprsun_monitor.registers.schema import DeviceMetadata
 from sprsun_monitor.storage.models import (
     DiagnosticsBucketRow,
@@ -104,6 +105,8 @@ class LiveResponse(BaseModel):
     ts: datetime | None = None
     sample_age_s: float | None = None
     is_stale: bool
+    operating_state: OperatingState | None = None
+    dhw_trend_c_per_h: float | None = None
     temperatures: LiveTemperatures | None = None
     pressures: LivePressures | None = None
     actuators: LiveActuators | None = None
@@ -165,6 +168,7 @@ class TelemetrySeriesPayload(BaseModel):
     power_heaters_w: list[float | None]
     power_standby_w: list[float | None]
     ext_power_w: list[float | None]
+    operating_state: list[OperatingState] | None = None
 
 
 class TelemetryResponse(BaseModel):

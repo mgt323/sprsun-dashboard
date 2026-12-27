@@ -41,6 +41,11 @@ from sprsun_monitor.energy.integrator import (
     invert_comp_power_band_kw,
     resolve_fan_rpm,
 )
+from sprsun_monitor.energy.state import (
+    OperatingState,
+    classify_operating_state,
+    compute_dhw_trend_c_per_h,
+)
 from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import StorageUnavailableError
 from sprsun_monitor.storage.repository import telemetry_row_to_power_sample
@@ -292,6 +297,13 @@ def get_live(
     sample = telemetry_row_to_power_sample(row)
     power_w = evaluate_instantaneous_power(sample, cal)
     fan_rpm = resolve_fan_rpm(sample)
+    operating_state = classify_operating_state(
+        row.comp_act_speed_rps,
+        fan_rpm,
+        row.pump_output_pct,
+        row.raw_fc02_0_14_mask,
+    )
+    dhw_trend_c_per_h = compute_dhw_trend_c_per_h(repo.fetch_dhw_trend_samples(row.ts))
 
     fc02_bits_meta = build_fc02_bits_metadata(reg_map)
     fc02_state: dict[str, bool | None] = {}
@@ -310,6 +322,8 @@ def get_live(
         ts=row.ts,
         sample_age_s=sample_age_s,
         is_stale=is_stale,
+        operating_state=operating_state,
+        dhw_trend_c_per_h=dhw_trend_c_per_h,
         temperatures=LiveTemperatures(
             inlet_temp_c=row.inlet_temp_c,
             outlet_temp_c=row.outlet_temp_c,
@@ -404,6 +418,7 @@ def get_telemetry(
         p_heaters: list[float | None] = []
         p_standby: list[float | None] = []
         ext_p: list[float | None] = []
+        op_states: list[OperatingState] = []
         relay_vals: dict[str, list[int | None]] = {b.key: [] for b in fc02_bits_meta}
 
         for r in rows:
@@ -427,8 +442,17 @@ def get_telemetry(
             comp_act.append(r.comp_act_capacity_pct)
 
             sample = telemetry_row_to_power_sample(r)
-            fan_rpm_list.append(resolve_fan_rpm(sample))
+            fan_rpm_val = resolve_fan_rpm(sample)
+            fan_rpm_list.append(fan_rpm_val)
             pump_pct.append(r.pump_output_pct)
+            op_states.append(
+                classify_operating_state(
+                    r.comp_act_speed_rps,
+                    fan_rpm_val,
+                    r.pump_output_pct,
+                    r.raw_fc02_0_14_mask,
+                )
+            )
 
             u_val = r.candidates.get("unit_status_candidate")
             unit_status_cand.append(
@@ -497,6 +521,7 @@ def get_telemetry(
                 power_heaters_w=p_heaters,
                 power_standby_w=p_standby,
                 ext_power_w=ext_p,
+                operating_state=op_states,
             ),
             relays=RelayPayload(
                 mode="stepped",
@@ -629,6 +654,7 @@ def get_telemetry(
             power_heaters_w=p_heaters,
             power_standby_w=p_standby,
             ext_power_w=ext_p,
+            operating_state=None,
         ),
         relays=RelayPayload(
             mode="duty_cycle",
