@@ -3,7 +3,7 @@
 ## 1. Current Snapshot
 
 - **Active branch:** `phase-3.1/ui-deslop-and-telemetry-fixes`
-- **Current phase:** Phase 3.1 — UI Simplification, Operating-State Rendering & Telemetry Fixes (In Progress)
+- **Current phase:** Phase 3.1 — UI Simplification, Operating-State Rendering & Telemetry Fixes (Implemented & Live-Verified)
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
 - **Last updated:** `2026-12-27`
 
@@ -68,6 +68,10 @@
 ## 5. Implementation Journal
 
 ### 2026-12-27 — Phase 3.1 Baseline Telemetry Analysis (14.8 h Live Run)
+
+- **Completed:** Built and deployed Phase 3.1 on `phase-3.1/ui-deslop-and-telemetry-fixes`: updated FW 2325 register metadata in `config/registers.yaml` (`FC03@207/208/309`, `FC02@0/1/7/8/9/178/179/180/183`, keeping `verified: false` and existing JSONB keys), added `energy/state.py` (`classify_operating_state`, `compute_dhw_trend_c_per_h`, `FC02_D03_DEFROST_BIT = 7`), added `fetch_dhw_trend_samples()` and the pre-filtered 3-minute post-defrost exclusion CTE in `query_fouling_daily()`, exposed `operating_state` and `dhw_trend_c_per_h` on `/api/v1/live` plus columnar `series.operating_state` on raw `/api/v1/telemetry`, and simplified the Overview UI (4 KPI cards, 6-pill live actuator strip, native `<details>` technical drawer, 3 synchronized charts with `defrost`/`shutdown` bands and dedicated `ΔT (K)` chart, ARIA activation-on-select tabs, and relocated `FC02` relay timeline in `Diagnostics & System`).
+- **Verified / Live Observations:** `uv run ruff check src tests` (0 errors), offline `uv run pytest -v` (69 passed, including AST zero-write guard and `GET`-only route guard), and both `@pytest.mark.integration` tests passed against isolated `sprsun_test` DB. Read-only `EXPLAIN ANALYZE` on 180-day `query_fouling_daily()` executed in `9.24 ms` (well below `15000 ms` timeout, pre-filtering `1774` idle rows before `WindowAgg`). Scoped `docker compose build api` + `up -d api` left `poller` `RestartCount = 0` and all 3 containers healthy. Live `/health` returned `ok` (`sample_age_s: 3.1`), `/api/v1/live` returned `state=heating, dhw_trend=0.53`, and raw `/api/v1/telemetry?preset=24h` returned aligned `2477` `operating_state` entries. Browser verification at `1440×900` and `375×812` confirmed 0 console errors, 17/17 HTTP 200 local requests (0 external CDN), 0 horizontal overflow, expanded `<details>` labels (`35.9 K`, `276 steps`, `122 steps`), and working Diagnostics `FC02` chart + hide-constant toggle.
+- **Minor Follow-Up Noted:** Browser check observed slight clipping of the rightmost desktop x-axis tick (`27/12, 14:00`) and crowded mobile x-axis timestamps on the narrow `304px` chart width.
 
 - **Baseline ΔT (Circulation Pump Speed 3 = 93 W):** Steady-cruise fouling reference points: `7.1 °C` at `60 rps / B3 ≈ 5.5 °C`, `6.7 °C` at `65 rps / B3 ≈ 3.6 °C`, and `4.7 °C` at `< 55 rps` modulated load.
 - **Defrost & Thermal-Soak Observations:** Outdoor probe `B3` spikes to `38.5–40.5 °C` during defrost cycles with a `2.1–2.9 min` post-defrost cooling tail before returning to ambient (motivating the `3 min` post-defrost exclusion window in `query_fouling_daily()`). Crankcase heater `D06` (`FC02@10`) ran at `100%` idle duty (`40 W`, `0.45 kWh` overnight).
