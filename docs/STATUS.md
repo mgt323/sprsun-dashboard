@@ -2,8 +2,8 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-3.3/weather-and-cop`
-- **Current phase:** Phase 3.3 — Open-Meteo Weather Integration & Estimated COP / Carnot Analytics (Implemented & Live-Verified)
+- **Active branch:** `phase-3.4/ui-rework`
+- **Current phase:** Phase 3.4 — Dashboard UI rework (Step 1 verified offline; Step 2 pending; no deployment)
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
 - **Last updated:** `2026-12-27`
 
@@ -69,6 +69,12 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-27 — Phase 3.4 Step 1: dashboard and live operating view
+
+- **Completed:** Responsive shell and theme bridge (`653801c`), animated series circuit (`46c70e2`), localized efficiency and weather widgets (`40ff2b3`). Glycol arrows remain fixed through B2 → pump → upper DHW coil → CO → B1. Defrost reverses heat pulses only. Solar irradiance and the immersion timer are context, not measured heater states.
+- **Step 2 handoff:** In `api/static/`, `app.js` passes `/live` and pause state to `createSchematic(#circuit)`'s renderer, and calls `widgets.js` with `live.cop`, `metadata.cop_estimation`, today's top-level `energy.est_scop`, `live.weather` and B3. Use `renderForecast(rows, tz)` for the hidden `#forecast-preview` after adding a cancellable, separately cached `/weather` request. Finish chart styling and localization using `data-theme`, `--surface`, `--text`, `--accent`, `--hot`, `--cold` and `loop.*`, `cop.*`, `wx.*`. Keep the existing chart IDs, tail polling and zoom behavior.
+- **Offline verification:** Ruff clean; 85 tests passed including the read-only guard, 4 integration tests deselected. Browser fixtures covered four modes, stale/missing data, frost tiers, reduced motion, PL/EN, dark/light and VI/Direct. No horizontal page overflow at 1440×900 or 375×812. No live hardware queries or container changes.
 
 ### 2026-12-27 — Phase 3.3 Open-Meteo Weather Integration & Estimated COP / Carnot Analytics
 
