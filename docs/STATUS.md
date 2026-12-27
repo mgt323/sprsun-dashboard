@@ -2,8 +2,8 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-3/visualization-query-layer`
-- **Current phase:** Phase 3 — Visualization & Query Layer (Implemented & Live-Verified / Pending Merge — PR #3)
+- **Active branch:** `phase-3.1/ui-deslop-and-telemetry-fixes`
+- **Current phase:** Phase 3.1 — UI Simplification, Operating-State Rendering & Telemetry Fixes (In Progress)
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
 - **Last updated:** `2026-12-27`
 
@@ -66,6 +66,12 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-27 — Phase 3.1 Baseline Telemetry Analysis (14.8 h Live Run)
+
+- **Baseline ΔT (Circulation Pump Speed 3 = 93 W):** Steady-cruise fouling reference points: `7.1 °C` at `60 rps / B3 ≈ 5.5 °C`, `6.7 °C` at `65 rps / B3 ≈ 3.6 °C`, and `4.7 °C` at `< 55 rps` modulated load.
+- **Defrost & Thermal-Soak Observations:** Outdoor probe `B3` spikes to `38.5–40.5 °C` during defrost cycles with a `2.1–2.9 min` post-defrost cooling tail before returning to ambient (motivating the `3 min` post-defrost exclusion window in `query_fouling_daily()`). Crankcase heater `D06` (`FC02@10`) ran at `100%` idle duty (`40 W`, `0.45 kWh` overnight).
+- **Register Metadata Correlations (Dec 27):** Updated `config/registers.yaml` metadata (keeping all existing JSONB keys and `verified: false` pending physical wall-panel confirmation; `chassis_heater_w` remains `0.0` until clamp-verified): `FC03@208` (`drive_temp_candidate`, `unit: K` discharge superheat `B4 - T_sat(B6)`), `FC03@207` (Main EEV, `steps`), `FC03@309` (Secondary / EVI EEV, `steps`), `FC02@0` (Unit Power-ON, not a flow switch), `FC02@1` (Flow Switch NC / Pump-OFF inverse), `FC02@7` (`D03` 4-way reversing valve / defrost), `FC02@8` (`D04` pump relay), `FC02@9` (`D05` chassis/basepan heater), `FC02@178` (pump mirror), `FC02@179` (compressor run / inverse of `D06`), `FC02@180` (outdoor fan / heating run), and `FC02@183` (unit power-ON mirror).
 
 ### 2026-12-27 — Phase 3 Visualization & Query Layer Build & Live Verification
 

@@ -430,29 +430,30 @@ registers:
   # Unverified Candidates for Further Observation (verified: false)
   # =========================================================================
   - key: unknown_eev_or_ctrl_207
-    name: Unknown EEV / Control 207 (Candidate)
+    name: Main EEV Position (FC03@207)
     fc: 3
     address: 207
     data_type: uint16
     scale: 1.0
+    unit: steps
     group: candidates
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: Spikes on compressor stop then drops to 0.
+    notes: "0-480 steps; opens to 480 in defrost (Dec 27 telemetry-correlated; verified: false pending panel confirmation)."
 
   - key: drive_temp_candidate
-    name: Power+ Drive Temperature (Candidate)
+    name: Discharge Superheat (FC03@208)
     fc: 3
     address: 208
     data_type: int16
     scale: 0.1
-    unit: "°C"
+    unit: K
     group: candidates
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: "Likely Power+ Drive temp [114]."
+    notes: "Dec 27 telemetry-correlated 0.1 K discharge superheat (B4 - T_sat(B6)), not Power+ drive temperature. JSONB key retained for backward compatibility; verified: false pending panel confirmation."
 
   - key: unit_status_candidate
     name: Unit Status (Candidate)
@@ -466,16 +467,17 @@ registers:
     source: live-diff-candidate
 
   - key: unknown_eev_or_ctrl_309
-    name: Unknown EEV / Control 309 (Candidate)
+    name: Secondary / EVI EEV Position (FC03@309)
     fc: 3
     address: 309
     data_type: uint16
     scale: 1.0
+    unit: steps
     group: candidates
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: Correlated with FC03@207.
+    notes: "Vapor-injection EEV; 0 in defrost, tracks B4 in heating (Dec 27 telemetry-correlated; verified: false pending panel confirmation)."
 
   # =========================================================================
   # Verified Discrete Inputs / Digital Outputs (FC02 — D02..D07 at 6..11)
@@ -506,7 +508,7 @@ registers:
   # Unverified FC02 Candidates (Id1..Id5 at 0..4, D03..D07 block, 179..180)
   # =========================================================================
   - key: di1_flow_switch_candidate
-    name: Flow Switch (Id1 Candidate)
+    name: Unit Enabled / Power-ON Status (FC02@0)
     fc: 2
     address: 0
     data_type: bool
@@ -514,9 +516,10 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
+    notes: "Flips 25 s before circulation pump; unit power-ON status, not a flow switch (Dec 27 telemetry-correlated)."
 
   - key: di2_linkage_switch_candidate
-    name: Linkage Switch (Id2 Candidate)
+    name: Flow Switch NC / Pump-OFF Flag (FC02@1)
     fc: 2
     address: 1
     data_type: bool
@@ -524,6 +527,7 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
+    notes: "Exact inverse of pump_output_pct > 0 (Dec 27 telemetry-correlated)."
 
   - key: di3_ac_linkage_switch_candidate
     name: AC Linkage Switch (Id3 Candidate)
@@ -557,7 +561,7 @@ registers:
     notes: 1 on Modbus while panel shows 0.
 
   - key: do3_four_way_valve_candidate
-    name: Four-Way Valve (D03 Candidate)
+    name: Four-Way Reversing Valve / Defrost (D03)
     fc: 2
     address: 7
     data_type: bool
@@ -565,9 +569,10 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
+    notes: "Active (1) during defrost (Dec 27 telemetry-correlated)."
 
   - key: do4_pump_candidate
-    name: Circulation Pump (D04 Candidate)
+    name: Circulation Pump Relay (D04)
     fc: 2
     address: 8
     data_type: bool
@@ -575,10 +580,10 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: 1 in both states, matches Y3=100%.
+    notes: "Active (1) with circulation pump (Y3 = 100%) (Dec 27 telemetry-correlated)."
 
   - key: do5_chassis_heater_candidate
-    name: Chassis Heater (D05 Candidate)
+    name: Chassis / Basepan Heater (D05)
     fc: 2
     address: 9
     data_type: bool
@@ -586,7 +591,7 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: 1 in both states, matches panel D05.
+    notes: "Unit-ON and temperature-gated; chassis_heater_w stays 0.0 until clamp-verified (Dec 27 telemetry-correlated)."
 
   - key: do7_three_way_valve_candidate
     name: Three-Way Valve (D07 Candidate)
@@ -598,8 +603,19 @@ registers:
     verified: false
     source: live-diff-candidate
 
+  - key: di_status_178_pump_mirror_candidate
+    name: Pump Active / Flow-Confirmed Mirror (FC02@178)
+    fc: 2
+    address: 178
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: "Mirrors active circulation pump (D04) (Dec 27 telemetry-correlated)."
+
   - key: di_status_179_run_candidate
-    name: DI Status 179 Run (Candidate)
+    name: Compressor Run Status (FC02@179)
     fc: 2
     address: 179
     data_type: bool
@@ -607,10 +623,10 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: 1 when running, 0 when idle.
+    notes: "Exact inverse of crankcase heater (D06) (Dec 27 telemetry-correlated)."
 
   - key: di_status_180_run_candidate
-    name: DI Status 180 Run (Candidate)
+    name: Outdoor Fan / Heating Run Status (FC02@180)
     fc: 2
     address: 180
     data_type: bool
@@ -618,7 +634,18 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
-    notes: 1 when running, 0 when idle.
+    notes: "Active during heating run with outdoor fan (Dec 27 telemetry-correlated)."
+
+  - key: di_status_183_power_on_mirror_candidate
+    name: Unit Power-ON Status Mirror (FC02@183)
+    fc: 2
+    address: 183
+    data_type: bool
+    group: states_di
+    poll_tier: fast
+    verified: false
+    source: live-diff-candidate
+    notes: "Mirrors FC02@0 unit power-ON state (Dec 27 telemetry-correlated)."
 
 raw_blocks:
   - key: raw_fc02_io_0_14

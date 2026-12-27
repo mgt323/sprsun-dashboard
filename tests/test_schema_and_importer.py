@@ -37,7 +37,7 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
     assert len(verified) == 30
-    assert len(unverified) == 21
+    assert len(unverified) == 23
 
     # Frozen FW 2325 timestamp buffer (FC03 182..187) must be unverified and slow.
     for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_hour", "rtc_minute", "rtc_weekday"):
@@ -77,8 +77,22 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
     assert do2 is not None and do2.verified is True
     assert do6 is not None and do6.verified is True
     assert reg_map.by_key("di1_flow_switch_candidate") is not None
+    di1 = reg_map.by_key("di1_flow_switch_candidate")
+    assert di1 is not None and "flow switch" not in di1.name.lower()
+    drive_cand = reg_map.by_key("drive_temp_candidate")
+    assert drive_cand is not None and drive_cand.unit == "K"
     assert reg_map.by_key("do7_three_way_valve_candidate") is not None
     assert reg_map.by_key("di_status_179_run_candidate") is not None
+    for mirror_key in (
+        "di_status_178_pump_mirror_candidate",
+        "di_status_183_power_on_mirror_candidate",
+    ):
+        mirror_reg = reg_map.by_key(mirror_key)
+        assert mirror_reg is not None
+        assert mirror_reg.poll_tier == PollTier.FAST
+        assert mirror_reg.verified is False
+        assert mirror_reg.data_type == DataType.BOOL
+        assert mirror_reg.name.strip() != ""
 
     # Ensure previously removed mismatched community seed keys remain absent.
     mismatched_keys = {
