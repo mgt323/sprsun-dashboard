@@ -939,6 +939,9 @@ summary:focus-visible {
   .circulating #pump-rotor {
     animation: fan-spin 1.1s linear infinite;
   }
+  .circulating[data-mode="defrost"] #pump-rotor {
+    animation-direction: reverse;
+  }
   .spinning #fan {
     animation: fan-spin var(--period) linear infinite;
   }
