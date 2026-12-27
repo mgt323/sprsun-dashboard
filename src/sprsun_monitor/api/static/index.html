@@ -3,7 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
+  <script>
+    try {
+      if (localStorage.getItem("sprsun_theme") === "light") document.documentElement.dataset.theme = "light";
+    } catch { /* Storage is optional. */ }
+  </script>
   <title>Monitor pompy ciepła Sprsun</title>
   <link rel="modulepreload" href="/static/i18n.js">
   <link rel="stylesheet" href="/static/styles.css">
@@ -11,6 +16,9 @@
 <body>
   <header class="topbar">
     <div class="topbar-row">
+      <svg class="brand-mark" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 15h18a5 5 0 1 0-5-5M8 21h23a5 5 0 1 0-4.8-6.5M4 27h16a4.5 4.5 0 1 1-4.5 4.5"/>
+      </svg>
       <div class="brand">
         <h1 class="brand-title" id="device-title">Monitor pompy ciepła Sprsun</h1>
         <p class="brand-sub" id="device-subtitle" data-i18n="brand.subtitleLoading">Ładowanie metadanych…</p>
@@ -20,9 +28,39 @@
         <span class="pill pill-muted" id="status-pill" data-i18n="status.connecting" data-i18n-title="status.ageTitle" title="Wiek ostatniej próbki telemetrii">Łączenie…</span>
         <span class="pill pill-muted" id="tz-pill" data-i18n-title="status.tzTitle" title="Strefa czasowa wyświetlania">UTC</span>
       </div>
+      <div class="control-actions">
+        <div class="control-group" role="group" data-i18n-aria-label="controls.modelAria" aria-label="Model mocy sprężarki" id="model-group">
+          <button type="button" class="btn-seg is-active" data-model="vi" data-i18n-title="controls.viTitle" title="Model 3-fazowy VI (U·I·cos φ)">VI</button>
+          <button type="button" class="btn-seg" data-model="direct" data-i18n-title="controls.directTitle" title="Model bezpośredni Direct (FC03@333, krok 0,1 kW)">Direct</button>
+        </div>
+        <button type="button" class="btn-outline" id="pause-btn" aria-pressed="false" data-i18n="controls.pause" data-i18n-title="controls.pauseTitle">Pauza</button>
+        <button type="button" class="btn-outline" id="refresh-btn" data-i18n-title="controls.refreshTitle" data-i18n-aria-label="controls.refresh">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="preferences">
+        <div class="control-group control-group-lang" role="group" id="lang-group" data-i18n-aria-label="controls.langGroup" aria-label="Język interfejsu">
+          <button type="button" class="btn-seg is-active" data-lang="pl" aria-pressed="true">PL</button>
+          <button type="button" class="btn-seg" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button type="button" class="btn-outline" id="theme-btn" aria-pressed="false" data-i18n-aria-label="controls.lightTheme" data-i18n-title="controls.lightTheme">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+            <path class="moon" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
+          </svg>
+        </button>
+      </div>
     </div>
+  </header>
 
-    <div class="controls-bar" role="toolbar" data-i18n-aria-label="controls.toolbarAria" aria-label="Sterowanie panelem">
+  <main class="main-shell">
+    <div class="controls-bar" role="group" data-i18n-aria-label="controls.toolbarAria" aria-label="Sterowanie panelem">
+      <nav class="tabs" role="tablist" data-i18n-aria-label="tabs.aria" aria-label="Sekcje panelu">
+        <button type="button" class="tab-btn is-active" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview" data-i18n="tabs.overview">Przegląd</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy" data-i18n="tabs.energy">Energia</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling" data-i18n="tabs.fouling">Zapychanie ΔT</button>
+        <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics" data-i18n="tabs.diagnostics">Diagnostyka</button>
+      </nav>
       <div class="control-group" role="group" data-i18n-aria-label="controls.presetsAria" aria-label="Zakresy czasu" id="preset-group">
         <button type="button" class="btn-seg" data-preset="6h">6h</button>
         <button type="button" class="btn-seg is-active" data-preset="24h">24h</button>
@@ -32,7 +70,10 @@
         <button type="button" class="btn-seg" data-preset="season" data-i18n="controls.season">Sezon</button>
       </div>
 
-      <form class="custom-range" id="custom-range-form" data-i18n-aria-label="controls.customRangeAria" aria-label="Własny zakres czasu">
+      <button type="button" class="btn-outline" id="range-btn" aria-expanded="false" aria-controls="custom-range-form" data-i18n-aria-label="controls.customRangeAria" data-i18n-title="controls.customRangeAria">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h3"/></svg>
+      </button>
+      <form class="custom-range" id="custom-range-form" hidden data-i18n-aria-label="controls.customRangeAria" aria-label="Własny zakres czasu">
         <label class="sr-only" for="custom-start" data-i18n="controls.startLabel">Czas początkowy</label>
         <input type="datetime-local" id="custom-start" class="input-dt" data-i18n-title="controls.startTitle" title="Początek zakresu (czas lokalny)">
         <span class="range-sep">→</span>
@@ -41,23 +82,7 @@
         <button type="submit" class="btn-outline" id="apply-custom-btn" data-i18n="controls.apply">Zastosuj</button>
       </form>
 
-      <div class="control-group" role="group" data-i18n-aria-label="controls.modelAria" aria-label="Model mocy sprężarki" id="model-group">
-        <button type="button" class="btn-seg is-active" data-model="vi" data-i18n-title="controls.viTitle" title="Model 3-fazowy VI (U·I·cos φ)">VI</button>
-        <button type="button" class="btn-seg" data-model="direct" data-i18n-title="controls.directTitle" title="Model bezpośredni Direct (FC03@333, krok 0,1 kW)">Direct</button>
-      </div>
-
-      <div class="control-actions">
-        <button type="button" class="btn-outline" id="pause-btn" aria-pressed="false" data-i18n="controls.pause" data-i18n-title="controls.pauseTitle" title="Wstrzymaj automatyczne odświeżanie co 25 s">Pauza</button>
-        <button type="button" class="btn-outline" id="refresh-btn" data-i18n="controls.refresh" data-i18n-title="controls.refreshTitle" title="Odśwież bieżący widok">Odśwież</button>
-        <div class="control-group control-group-lang" role="group" id="lang-group" data-i18n-aria-label="controls.langGroup" aria-label="Język interfejsu">
-          <button type="button" class="btn-seg is-active" data-lang="pl" aria-pressed="true">PL</button>
-          <button type="button" class="btn-seg" data-lang="en" aria-pressed="false">EN</button>
-        </div>
-      </div>
     </div>
-  </header>
-
-  <main class="main-shell">
     <div class="banner is-hidden" id="error-banner" role="alert" aria-live="polite">
       <span id="error-banner-text"></span>
       <button type="button" class="banner-close" id="error-banner-close" data-i18n-aria-label="controls.dismissAria" aria-label="Zamknij komunikat">×</button>
@@ -88,13 +113,6 @@
         <div class="kpi-sub" id="kpi-today-kwh">Dziś: —</div>
       </article>
     </section>
-
-    <nav class="tabs" role="tablist" data-i18n-aria-label="tabs.aria" aria-label="Sekcje panelu">
-      <button type="button" class="tab-btn is-active" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-overview" id="tab-overview" data-tab="overview" data-i18n="tabs.overview">Przegląd</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-energy" id="tab-energy" data-tab="energy" data-i18n="tabs.energy">Energia</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-fouling" id="tab-fouling" data-tab="fouling" data-i18n="tabs.fouling">Zapychanie ΔT</button>
-      <button type="button" class="tab-btn" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-diagnostics" id="tab-diagnostics" data-tab="diagnostics" data-i18n="tabs.diagnostics">Diagnostyka i system</button>
-    </nav>
 
     <!-- Tab 1: Overview -->
     <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">

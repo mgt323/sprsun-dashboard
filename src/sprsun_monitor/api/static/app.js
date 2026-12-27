@@ -1157,6 +1157,9 @@ function setModel(model) {
 }
 
 function setPreset(preset) {
+  $("range-btn").classList.remove("is-active");
+  $("range-btn").setAttribute("aria-expanded", "false");
+  $("custom-range-form").hidden = true;
   state.preset = preset;
   state.customStart = null;
   state.customEnd = null;
@@ -1184,6 +1187,11 @@ function startPollingTimer() {
 
 function bindEvents() {
   $("error-banner-close")?.addEventListener("click", hideBanner);
+  const range = $("custom-range-form");
+  $("range-btn").addEventListener("click", () => {
+    range.hidden = !range.hidden;
+    $("range-btn").setAttribute("aria-expanded", String(!range.hidden));
+  });
 
   $("lang-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-lang]");
@@ -1214,6 +1222,7 @@ function bindEvents() {
     }
     state.customStart = startVal;
     state.customEnd = endVal || null;
+    $("range-btn").classList.add("is-active");
     document.querySelectorAll("#preset-group .btn-seg").forEach((btn) => {
       btn.classList.remove("is-active");
     });
@@ -1337,7 +1346,16 @@ function bindEvents() {
     }
   });
 
-  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
+  const root = document.documentElement;
+  const themeButton = $("theme-btn");
+  themeButton.setAttribute("aria-pressed", String(root.dataset.theme === "light"));
+  themeButton.addEventListener("click", () => {
+    const theme = root.dataset.theme === "light" ? "dark" : "light";
+    root.dataset.theme = theme;
+    themeButton.setAttribute("aria-pressed", String(theme === "light"));
+    try {
+      localStorage.setItem("sprsun_theme", theme);
+    } catch { /* Still switch themes when browser storage is unavailable. */ }
     rerenderActiveTabFromCache();
   });
 }

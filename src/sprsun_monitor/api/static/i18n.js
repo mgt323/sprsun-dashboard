@@ -533,6 +533,7 @@ export function translateFc02Label(bit, lang = currentLang) {
 const MESSAGES = {
   pl: {
     "doc.title": "Monitor pompy ciepła Sprsun",
+    "controls.lightTheme": "Jasny motyw",
     "brand.subtitleLoading": "Ładowanie metadanych…",
     "brand.subtitleFmt": "{controller} • FW {fw} • Lokalny panel tylko do odczytu",
     "status.stateTitle": "Bieżący stan pracy pompy ciepła",
@@ -578,7 +579,7 @@ const MESSAGES = {
     "tabs.overview": "Przegląd",
     "tabs.energy": "Energia",
     "tabs.fouling": "Zapychanie ΔT",
-    "tabs.diagnostics": "Diagnostyka i system",
+    "tabs.diagnostics": "Diagnostyka",
 
     "actuators.aria": "Stany urządzeń wykonawczych i grzałek",
     "actuators.off": "WYŁ.",
@@ -789,6 +790,7 @@ const MESSAGES = {
   },
   en: {
     "doc.title": "Sprsun Heat Pump Monitor",
+    "controls.lightTheme": "Light theme",
     "brand.subtitleLoading": "Loading metadata…",
     "brand.subtitleFmt": "{controller} • FW {fw} • Read-Only Local Dashboard",
     "status.stateTitle": "Current heat pump operating state",
@@ -834,7 +836,7 @@ const MESSAGES = {
     "tabs.overview": "Overview",
     "tabs.energy": "Energy",
     "tabs.fouling": "Fouling ΔT",
-    "tabs.diagnostics": "Diagnostics & System",
+    "tabs.diagnostics": "Diagnostics",
 
     "actuators.aria": "Live actuator and heater states",
     "actuators.off": "OFF",

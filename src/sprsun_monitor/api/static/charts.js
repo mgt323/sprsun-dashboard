@@ -52,7 +52,7 @@ const PALETTE = {
 };
 
 function isDarkMode() {
-  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return document.documentElement.dataset.theme !== "light";
 }
 
 function themeColors() {
