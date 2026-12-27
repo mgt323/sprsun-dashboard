@@ -104,25 +104,64 @@ export function buildTimeSeriesData(tsMs, values, gapCapped = null) {
   return out;
 }
 
+const STATE_BAND_COLORS = {
+  defrost: "rgba(59, 130, 246, 0.14)",
+  shutdown: "rgba(148, 163, 184, 0.16)",
+};
+
+const STATE_LABELS = {
+  heating: "Heating",
+  defrost: "Defrost",
+  standby: "Standby",
+  shutdown: "Shutdown",
+};
+
 /**
- * Extract active-circulation tank bleed values (B8 - B2 > 0.5 C while pump_output_pct > 0).
+ * Build ECharts `markArea` intervals from columnar `series.operating_state`.
+ * Shades only `defrost` (light blue) and `shutdown` (neutral gray), breaking
+ * runs on `gapCapped[i] === true` so outages are never bridged.
  */
-export function buildActiveBleedSeries(tsMs, dhwMinusOutlet, pumpPct, gapCapped = null) {
-  if (!Array.isArray(tsMs) || !Array.isArray(dhwMinusOutlet)) {
+export function buildOperatingStateMarkArea(tsMs, states, gapCapped = null) {
+  if (!Array.isArray(tsMs) || !Array.isArray(states) || tsMs.length === 0) {
     return [];
   }
-  const out = [];
+  const areas = [];
+  let activeState = null;
+  let runStartIdx = -1;
+
+  const flush = (endIdx) => {
+    if (!activeState || runStartIdx < 0 || endIdx < runStartIdx) return;
+    const color = STATE_BAND_COLORS[activeState];
+    if (!color) return;
+    const startMs = tsMs[runStartIdx];
+    const endMs = endIdx === runStartIdx ? tsMs[endIdx] + 25_000 : tsMs[endIdx];
+    areas.push([
+      { xAxis: startMs, itemStyle: { color } },
+      { xAxis: endMs },
+    ]);
+  };
+
   for (let i = 0; i < tsMs.length; i += 1) {
-    const t = tsMs[i];
-    if (gapCapped && gapCapped[i] === true && i > 0) {
-      out.push([t - 1, null]);
+    const raw = states[i];
+    const st = raw === "defrost" || raw === "shutdown" ? raw : null;
+    const hasGap = Boolean(gapCapped && gapCapped[i] === true && i > 0);
+    if (hasGap && activeState !== null) {
+      flush(i - 1);
+      activeState = null;
+      runStartIdx = -1;
     }
-    const diff = dhwMinusOutlet[i];
-    const pump = Array.isArray(pumpPct) ? pumpPct[i] : null;
-    const isBleed = diff !== null && diff !== undefined && diff > 0.5 && pump !== null && pump > 0;
-    out.push([t, isBleed ? diff : null]);
+    if (st !== activeState) {
+      if (activeState !== null) {
+        flush(i - 1);
+      }
+      activeState = st;
+      runStartIdx = st !== null ? i : -1;
+    }
   }
-  return out;
+  if (activeState !== null) {
+    flush(tsMs.length - 1);
+  }
+  return areas;
 }
 
 function fmtNum(val, decimals = 1, unit = "") {
@@ -184,8 +223,8 @@ export class DashboardCharts {
       overview &&
       !this._overviewConnected &&
       this.instances.temps &&
-      this.instances.power &&
-      this.instances.relays
+      this.instances.deltaT &&
+      this.instances.power
     ) {
       echarts.connect(OVERVIEW_GROUP);
       this._overviewConnected = true;
@@ -252,7 +291,6 @@ export class DashboardCharts {
   renderOverview(telemetry, metadata, options) {
     const {
       showRefrigerant = false,
-      hideConstantBits = false,
       preserveZoom = false,
       tz = "UTC",
     } = options;
@@ -270,10 +308,23 @@ export class DashboardCharts {
       }
     }
 
+    const states =
+      telemetry.resolution === "raw" && Array.isArray(telemetry.series?.operating_state)
+        ? telemetry.series.operating_state
+        : null;
+    const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
+    const stateByTs = new Map();
+    if (states) {
+      for (let i = 0; i < tsMs.length; i += 1) {
+        stateByTs.set(tsMs[i], states[i]);
+      }
+    }
+    const markAreaData = states ? buildOperatingStateMarkArea(tsMs, states, gc) : [];
+
     const dataZoom = this._buildOverviewDataZoom(preserveZoom);
     const tempsChart = this._ensure("temps", "chart-temps", { overview: true });
+    const deltaTChart = this._ensure("deltaT", "chart-delta-t", { overview: true });
     const powerChart = this._ensure("power", "chart-power", { overview: true });
-    const relaysChart = this._ensure("relays", "chart-relays", { overview: true });
 
     if (tempsChart) {
       this._renderTempsChart(tempsChart, telemetry, tsMs, metaBySeriesKey, {
@@ -281,6 +332,17 @@ export class DashboardCharts {
         dataZoom,
         fmt,
         theme,
+        markAreaData,
+        stateByTs,
+      });
+    }
+    if (deltaTChart) {
+      this._renderDeltaTChart(deltaTChart, telemetry, tsMs, {
+        dataZoom,
+        fmt,
+        theme,
+        markAreaData,
+        stateByTs,
       });
     }
     if (powerChart) {
@@ -290,30 +352,49 @@ export class DashboardCharts {
         theme,
       });
     }
-    if (relaysChart) {
-      this._renderRelaysChart(relaysChart, telemetry, tsMs, metadata, {
-        hideConstantBits,
-        dataZoom,
-        fmt,
-        theme,
-      });
-    }
+  }
+
+  renderRelays(telemetry, metadata, { hideConstantBits = false, tz = "UTC" } = {}) {
+    const relaysChart = this._ensure("relays", "chart-relays");
+    if (!relaysChart || !telemetry) return;
+    const fmt = createTimeFormatter(tz);
+    const theme = themeColors();
+    const tsMs = (telemetry.ts || []).map((t) => Date.parse(t));
+    const independentZoom = [
+      { type: "inside", xAxisIndex: 0, filterMode: "none" },
+      { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, filterMode: "none" },
+    ];
+    this._renderRelaysChart(relaysChart, telemetry, tsMs, metadata, {
+      hideConstantBits,
+      dataZoom: independentZoom,
+      fmt,
+      theme,
+    });
   }
 
   _renderTempsChart(chart, telemetry, tsMs, metaBySeriesKey, ctx) {
-    const { showRefrigerant, dataZoom, fmt, theme } = ctx;
+    const { showRefrigerant, dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
     const s = telemetry.series;
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
+    const firstSeries = {
+      name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Outlet (B2)"),
+      type: "line",
+      showSymbol: false,
+      lineStyle: { width: 2 },
+      itemStyle: { color: PALETTE.outlet },
+      data: buildTimeSeriesData(tsMs, s.outlet_temp_c, gc),
+    };
+    if (markAreaData.length > 0) {
+      firstSeries.markArea = {
+        silent: true,
+        label: { show: false },
+        data: markAreaData,
+      };
+    }
+
     const series = [
-      {
-        name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Outlet (B2)"),
-        type: "line",
-        showSymbol: false,
-        lineStyle: { width: 2 },
-        itemStyle: { color: PALETTE.outlet },
-        data: buildTimeSeriesData(tsMs, s.outlet_temp_c, gc),
-      },
+      firstSeries,
       {
         name: labelForSeries(metaBySeriesKey, "inlet_temp_c", "Inlet (B1)"),
         type: "line",
@@ -338,46 +419,18 @@ export class DashboardCharts {
         itemStyle: { color: PALETTE.outdoor },
         data: buildTimeSeriesData(tsMs, s.outdoor_temp_c, gc),
       },
-      {
-        name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Coil (B9)"),
-        type: "line",
-        showSymbol: false,
-        lineStyle: { width: 1.3, type: "dashed" },
-        itemStyle: { color: PALETTE.coil },
-        data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
-      },
-      {
-        name: "ΔT (B2 − B1)",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 1.6 },
-        itemStyle: { color: PALETTE.deltaT },
-        data: buildTimeSeriesData(tsMs, s.delta_t_c, gc),
-      },
-      {
-        name: "B8 − B2",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 1.2, type: "dotted" },
-        itemStyle: { color: PALETTE.bleed },
-        data: buildTimeSeriesData(tsMs, s.dhw_minus_outlet_c, gc),
-      },
-      {
-        name: "DHW Bleed (Pump ON)",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 0 },
-        itemStyle: { color: PALETTE.bleed },
-        areaStyle: { color: "rgba(217, 119, 6, 0.28)" },
-        data: buildActiveBleedSeries(tsMs, s.dhw_minus_outlet_c, s.pump_output_pct, gc),
-      },
     ];
 
     if (showRefrigerant) {
       series.push(
+        {
+          name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Coil (B9)"),
+          type: "line",
+          showSymbol: false,
+          lineStyle: { width: 1.3, type: "dashed" },
+          itemStyle: { color: PALETTE.coil },
+          data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
+        },
         {
           name: labelForSeries(metaBySeriesKey, "discharge_gas_temp_c", "Discharge Gas (B4)"),
           type: "line",
@@ -401,72 +454,8 @@ export class DashboardCharts {
           lineStyle: { width: 1.2, type: "dashed" },
           itemStyle: { color: PALETTE.evap },
           data: buildTimeSeriesData(tsMs, s.evaporation_temp_c, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "suction_superheat_k", "Superheat (K)"),
-          type: "line",
-          yAxisIndex: 1,
-          showSymbol: false,
-          lineStyle: { width: 1.2 },
-          itemStyle: { color: PALETTE.superheat },
-          data: buildTimeSeriesData(tsMs, s.suction_superheat_k, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "discharge_pressure_bar", "Discharge P (B6)"),
-          type: "line",
-          yAxisIndex: 2,
-          showSymbol: false,
-          lineStyle: { width: 1.3 },
-          itemStyle: { color: PALETTE.dischP },
-          data: buildTimeSeriesData(tsMs, s.discharge_pressure_bar, gc),
-        },
-        {
-          name: labelForSeries(metaBySeriesKey, "suction_pressure_bar", "Suction P (B7)"),
-          type: "line",
-          yAxisIndex: 2,
-          showSymbol: false,
-          lineStyle: { width: 1.3 },
-          itemStyle: { color: PALETTE.suctP },
-          data: buildTimeSeriesData(tsMs, s.suction_pressure_bar, gc),
         }
       );
-      if (telemetry.resolution === "raw" && Array.isArray(s.drive_temp_candidate)) {
-        series.push({
-          name: labelForSeries(metaBySeriesKey, "drive_temp_candidate", "Drive Temp [?]"),
-          type: "line",
-          showSymbol: false,
-          lineStyle: { width: 1.2, type: "dotted" },
-          itemStyle: { color: "#ec4899" },
-          data: buildTimeSeriesData(tsMs, s.drive_temp_candidate, gc),
-        });
-      }
-    }
-
-    const yAxes = [
-      {
-        type: "value",
-        name: "°C",
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { lineStyle: { color: theme.gridLine } },
-      },
-      {
-        type: "value",
-        name: "ΔT / K",
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { show: false },
-      },
-    ];
-    if (showRefrigerant) {
-      yAxes.push({
-        type: "value",
-        name: "bar",
-        offset: 48,
-        nameTextStyle: { color: theme.muted },
-        axisLabel: { color: theme.muted },
-        splitLine: { show: false },
-      });
     }
 
     chart.setOption(
@@ -480,11 +469,13 @@ export class DashboardCharts {
           formatter: (params) => {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
-            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}</strong>`];
+            const opState = stateByTs.get(tMs);
+            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
-              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1)}</strong>`);
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "°C")}</strong>`);
             }
             return lines.join("<br>");
           },
@@ -496,8 +487,8 @@ export class DashboardCharts {
         },
         grid: {
           left: 48,
-          right: showRefrigerant ? 96 : 52,
-          top: 52,
+          right: 24,
+          top: 48,
           bottom: 44,
         },
         xAxis: {
@@ -505,9 +496,106 @@ export class DashboardCharts {
           axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
           splitLine: { show: false },
         },
-        yAxis: yAxes,
+        yAxis: {
+          type: "value",
+          name: "°C",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
         dataZoom,
         series,
+      },
+      { notMerge: true }
+    );
+  }
+
+  _renderDeltaTChart(chart, telemetry, tsMs, ctx) {
+    const { dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
+    const s = telemetry.series;
+    const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
+
+    const dtSeries = {
+      name: "ΔT (B2 − B1)",
+      type: "line",
+      showSymbol: false,
+      lineStyle: { width: 1.8 },
+      itemStyle: { color: PALETTE.deltaT },
+      data: buildTimeSeriesData(tsMs, s.delta_t_c, gc),
+      markLine: {
+        silent: true,
+        symbol: "none",
+        lineStyle: { type: "dashed", color: theme.muted, width: 1 },
+        label: { show: false },
+        data: [{ yAxis: 0 }],
+      },
+    };
+    if (markAreaData.length > 0) {
+      dtSeries.markArea = {
+        silent: true,
+        label: { show: false },
+        data: markAreaData,
+      };
+    }
+
+    chart.setOption(
+      {
+        animation: false,
+        tooltip: {
+          trigger: "axis",
+          backgroundColor: theme.tooltipBg,
+          borderColor: theme.tooltipBorder,
+          textStyle: { color: theme.text, fontSize: 12 },
+          formatter: (params) => {
+            if (!Array.isArray(params) || params.length === 0) return "";
+            const tMs = params[0].value[0];
+            const opState = stateByTs.get(tMs);
+            const stateSuffix = opState && STATE_LABELS[opState] ? ` • ${STATE_LABELS[opState]}` : "";
+            const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
+            for (const p of params) {
+              const v = Array.isArray(p.value) ? p.value[1] : p.value;
+              if (v === null || v === undefined) continue;
+              lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${fmtNum(v, 1, "K")}</strong>`);
+            }
+            return lines.join("<br>");
+          },
+        },
+        legend: {
+          type: "scroll",
+          top: 0,
+          selected: { "B8 − B2": false },
+          textStyle: { color: theme.muted, fontSize: 11 },
+        },
+        grid: {
+          left: 48,
+          right: 24,
+          top: 40,
+          bottom: 44,
+        },
+        xAxis: {
+          type: "time",
+          axisLabel: { color: theme.muted, formatter: (v) => fmt.short(v) },
+          splitLine: { show: false },
+        },
+        yAxis: {
+          type: "value",
+          name: "K",
+          nameTextStyle: { color: theme.muted },
+          axisLabel: { color: theme.muted },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        dataZoom,
+        series: [
+          dtSeries,
+          {
+            name: "B8 − B2",
+            type: "line",
+            showSymbol: false,
+            lineStyle: { width: 1.3, type: "dotted" },
+            itemStyle: { color: PALETTE.bleed },
+            data: buildTimeSeriesData(tsMs, s.dhw_minus_outlet_c, gc),
+          },
+        ],
       },
       { notMerge: true }
     );
@@ -580,9 +668,16 @@ export class DashboardCharts {
       },
     ];
 
+    const legendSelected = {};
     if (telemetry.resolution === "raw" && Array.isArray(s.unit_status_candidate)) {
+      const unitStatusName = labelForSeries(
+        metaBySeriesKey,
+        "unit_status_candidate",
+        "Unit Status [?]"
+      );
+      legendSelected[unitStatusName] = false;
       series.push({
-        name: labelForSeries(metaBySeriesKey, "unit_status_candidate", "Unit Status [?]"),
+        name: unitStatusName,
         type: "line",
         step: "end",
         yAxisIndex: 1,
@@ -629,6 +724,7 @@ export class DashboardCharts {
         legend: {
           type: "scroll",
           top: 0,
+          selected: legendSelected,
           textStyle: { color: theme.muted, fontSize: 11 },
         },
         grid: { left: 54, right: 56, top: 52, bottom: 44 },
