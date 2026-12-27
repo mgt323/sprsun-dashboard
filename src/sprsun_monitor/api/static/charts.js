@@ -34,27 +34,35 @@ const PALETTE = {
   get outdoor() { return cssVar("--accent"); },
   get dhw() { return cssVar("--series-dhw"); },
   get coil() { return cssVar("--series-coil"); },
-  deltaT: "#10b981",
-  bleed: "#d97706",
-  dischargeGas: "#dc2626",
-  suctionGas: "#06b6d4",
-  evap: "#6366f1",
-  superheat: "#14b8a6",
-  dischP: "#f97316",
-  suctP: "#64748b",
-  comp: "#2563eb",
-  fan: "#0ea5e9",
-  pump: "#10b981",
-  heaters: "#f59e0b",
-  standby: "#94a3b8",
-  rps: "#ef4444",
-  status: "#a855f7",
-  coverage: "#10b981",
-  latencyAvg: "#2563eb",
-  latencyMax: "#ef4444",
-  retries: "#f59e0b",
-  failed: "#b91c1c",
-  bands: ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"],
+  get deltaT() { return cssVar("--series-delta-t"); },
+  get bleed() { return cssVar("--series-bleed"); },
+  get dischargeGas() { return cssVar("--series-rps"); },
+  get suctionGas() { return cssVar("--series-fan"); },
+  get evap() { return cssVar("--series-status"); },
+  get superheat() { return cssVar("--series-delta-t"); },
+  get dischP() { return cssVar("--hot"); },
+  get suctP() { return cssVar("--series-standby"); },
+  get comp() { return cssVar("--series-comp"); },
+  get fan() { return cssVar("--series-fan"); },
+  get pump() { return cssVar("--series-pump"); },
+  get heaters() { return cssVar("--series-heaters"); },
+  get standby() { return cssVar("--series-standby"); },
+  get rps() { return cssVar("--series-rps"); },
+  get status() { return cssVar("--series-status"); },
+  get coverage() { return cssVar("--series-pump"); },
+  get latencyAvg() { return cssVar("--series-comp"); },
+  get latencyMax() { return cssVar("--series-rps"); },
+  get retries() { return cssVar("--series-heaters"); },
+  get failed() { return cssVar("--err"); },
+  get bands() {
+    return [
+      cssVar("--series-comp"),
+      cssVar("--series-pump"),
+      cssVar("--series-heaters"),
+      cssVar("--series-rps"),
+      cssVar("--series-status"),
+    ];
+  },
 };
 
 function isDarkMode() {
@@ -69,9 +77,11 @@ function themeColors() {
   return {
     text: cssVar("--text"),
     muted: cssVar("--text-muted"),
-    gridLine: cssVar("--border"),
+    gridLine: cssVar("--chart-grid") || cssVar("--border"),
+    axisLine: cssVar("--border-strong") || cssVar("--border"),
     tooltipBg: cssVar("--surface-alt"),
-    tooltipBorder: cssVar("--border"),
+    tooltipBorder: cssVar("--border-strong") || cssVar("--border"),
+    mono: cssVar("--font-mono") || "ui-monospace, monospace",
   };
 }
 
@@ -91,18 +101,22 @@ function applyChartChrome(option) {
     });
   }
   for (const axis of [option.xAxis, option.yAxis].flat()) {
-    if (axis) axis.axisLine = { ...axis.axisLine, lineStyle: { color: theme.gridLine } };
+    if (!axis) continue;
+    axis.axisLine = { ...axis.axisLine, lineStyle: { color: theme.axisLine } };
+    if (axis.axisLabel) {
+      axis.axisLabel = { fontFamily: theme.mono, fontSize: 11, ...axis.axisLabel };
+    }
   }
   for (const zoom of option.dataZoom || []) {
     if (zoom.type !== "slider") continue;
     Object.assign(zoom, {
       brushSelect: false,
-      borderColor: theme.gridLine,
-      fillerColor: "rgba(127, 150, 170, 0.18)",
-      textStyle: { color: theme.muted, fontSize: 10 },
+      borderColor: theme.axisLine,
+      fillerColor: isDarkMode() ? "rgba(237, 237, 237, 0.08)" : "rgba(23, 23, 23, 0.07)",
+      textStyle: { color: theme.muted, fontFamily: theme.mono, fontSize: 10 },
       handleStyle: { color: cssVar("--surface"), borderColor: theme.muted },
-      moveHandleStyle: { color: theme.muted, opacity: 0.5 },
-      dataBackground: { lineStyle: { color: theme.muted }, areaStyle: { color: theme.gridLine } },
+      moveHandleStyle: { color: theme.muted, opacity: 0.4 },
+      dataBackground: { lineStyle: { color: theme.muted, opacity: 0.5 }, areaStyle: { color: theme.gridLine } },
       selectedDataBackground: {
         lineStyle: { color: cssVar("--accent") },
         areaStyle: { color: cssVar("--accent-soft") },
@@ -138,9 +152,9 @@ export function buildTimeSeriesData(tsMs, values, gapCapped = null) {
 
 function stateBandColors(dark) {
   return {
-    heating: dark ? "rgba(249, 115, 22, 0.13)" : "rgba(249, 115, 22, 0.09)",
-    defrost: dark ? "rgba(59, 130, 246, 0.22)" : "rgba(59, 130, 246, 0.15)",
-    shutdown: "rgba(148, 163, 184, 0.16)",
+    heating: dark ? "rgba(232, 139, 80, 0.08)" : "rgba(194, 87, 26, 0.06)",
+    defrost: dark ? "rgba(102, 166, 230, 0.14)" : "rgba(29, 107, 181, 0.10)",
+    shutdown: dark ? "rgba(237, 237, 237, 0.05)" : "rgba(23, 23, 23, 0.05)",
   };
 }
 
@@ -272,12 +286,23 @@ export class DashboardCharts {
   constructor() {
     /** @type {Record<string, any>} */
     this.instances = {};
+    this._pendingResize = new Set();
+    this._resizeRaf = 0;
     this._ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const inst = echarts.getInstanceByDom(entry.target);
-        if (inst) {
-          inst.resize();
-        }
+        this._pendingResize.add(entry.target);
+      }
+      if (!this._resizeRaf) {
+        this._resizeRaf = requestAnimationFrame(() => {
+          this._resizeRaf = 0;
+          for (const target of this._pendingResize) {
+            const inst = echarts.getInstanceByDom(target);
+            if (inst) {
+              inst.resize();
+            }
+          }
+          this._pendingResize.clear();
+        });
       }
     });
     this._overviewConnected = false;
@@ -695,7 +720,7 @@ export class DashboardCharts {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
             const opState = stateByTs.get(tMs);
-            const stateSuffix = opState ? ` • ${translateOperatingState(opState)}` : "";
+            const stateSuffix = opState ? ` · ${translateOperatingState(opState)}` : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
@@ -770,7 +795,7 @@ export class DashboardCharts {
             if (!Array.isArray(params) || params.length === 0) return "";
             const tMs = params[0].value[0];
             const opState = stateByTs.get(tMs);
-            const stateSuffix = opState ? ` • ${translateOperatingState(opState)}` : "";
+            const stateSuffix = opState ? ` · ${translateOperatingState(opState)}` : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
@@ -1381,7 +1406,7 @@ export class DashboardCharts {
           text: [t("series.visualMapWarm"), t("series.visualMapCold")],
           textStyle: { color: theme.muted, fontSize: 10 },
           inRange: {
-            color: ["#2563eb", "#06b6d4", "#f59e0b", "#ef4444"],
+            color: [PALETTE.inlet, PALETTE.fan, PALETTE.heaters, PALETTE.outlet],
           },
           calculable: false,
         },
@@ -1398,8 +1423,8 @@ export class DashboardCharts {
               `<strong>${escapeHtml(m.label)}</strong>`,
               `${escapeHtml(t("series.ttTotalPower"))}: <strong>${formatUnit(totalKw, 2, "kW")}</strong> (${modelLabel})`,
               `${escapeHtml(t("series.ttCompressor"))}: <strong>${formatUnit(m.compKw, 2, "kW")}</strong>`,
-              `${escapeHtml(t("series.ttCleanB3"))}: <strong>${formatUnit(b3, 1, "°C")}</strong> • ${escapeHtml(t("series.ttReturnB1"))}: <strong>${formatUnit(m.b1, 1, "°C")}</strong>`,
-              `${escapeHtml(t("series.ttCompSpeed"))}: <strong>${formatUnit(m.rps, 1, "rps")}</strong> • ${escapeHtml(t("series.ttSamples"))}: <strong>${m.sampleCount} ${escapeHtml(pluralize(m.sampleCount, PLURALS.sample))}</strong>`,
+              `${escapeHtml(t("series.ttCleanB3"))}: <strong>${formatUnit(b3, 1, "°C")}</strong> · ${escapeHtml(t("series.ttReturnB1"))}: <strong>${formatUnit(m.b1, 1, "°C")}</strong>`,
+              `${escapeHtml(t("series.ttCompSpeed"))}: <strong>${formatUnit(m.rps, 1, "rps")}</strong> · ${escapeHtml(t("series.ttSamples"))}: <strong>${m.sampleCount} ${escapeHtml(pluralize(m.sampleCount, PLURALS.sample))}</strong>`,
             ].join("<br>");
           },
         },
@@ -1515,28 +1540,28 @@ export class DashboardCharts {
         name: t("series.defrost0"),
         type: "scatter",
         symbolSize: 10,
-        itemStyle: { color: "#2563eb", opacity: 0.9 },
+        itemStyle: { color: PALETTE.comp, opacity: 0.9 },
         data: buckets.d0,
       },
       {
         name: t("series.defrost12"),
         type: "scatter",
         symbolSize: 10,
-        itemStyle: { color: "#06b6d4", opacity: 0.9 },
+        itemStyle: { color: PALETTE.fan, opacity: 0.9 },
         data: buckets.d12,
       },
       {
         name: t("series.defrost35"),
         type: "scatter",
         symbolSize: 10,
-        itemStyle: { color: "#f59e0b", opacity: 0.9 },
+        itemStyle: { color: PALETTE.heaters, opacity: 0.9 },
         data: buckets.d35,
       },
       {
         name: t("series.defrost6p"),
         type: "scatter",
         symbolSize: 10,
-        itemStyle: { color: "#ef4444", opacity: 0.9 },
+        itemStyle: { color: PALETTE.rps, opacity: 0.9 },
         data: buckets.d6p,
       },
       {
@@ -1582,7 +1607,7 @@ export class DashboardCharts {
             const m = param.data.meta;
             return [
               `<strong>${escapeHtml(m.day)}</strong> (${modelLabel})`,
-              `${escapeHtml(t("series.total"))}: <strong>${formatUnit(m.totalKwh, 2, "kWh")}</strong> • ${escapeHtml(t("series.ttCompressor"))}: <strong>${formatUnit(m.compKwh, 2, "kWh")}</strong>`,
+              `${escapeHtml(t("series.total"))}: <strong>${formatUnit(m.totalKwh, 2, "kWh")}</strong> · ${escapeHtml(t("series.ttCompressor"))}: <strong>${formatUnit(m.compKwh, 2, "kWh")}</strong>`,
               `${escapeHtml(t("series.ttCleanB3"))}: <strong>${formatUnit(b3, 1, "°C")}</strong>`,
               `${escapeHtml(t("series.ttRuntime"))}: <strong>${formatUnit(m.runH, 2, "h")}</strong>`,
               `${escapeHtml(t("series.ttDefrosts"))}: <strong>${m.defrostCount} ${escapeHtml(pluralize(m.defrostCount, PLURALS.defrost))}</strong> (${formatUnit(m.defrostMin, 1, "min")})`,
