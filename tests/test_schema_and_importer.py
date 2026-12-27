@@ -13,6 +13,7 @@ from sprsun_monitor.config import (
     DatabaseConfig,
     FoulingBand,
     PollerConfig,
+    WeatherConfig,
     validate_iana_timezone,
 )
 from sprsun_monitor.modbus.types import FunctionCode
@@ -360,3 +361,48 @@ def test_api_config_fouling_band_and_timezone_validation(monkeypatch: pytest.Mon
 
     with pytest.raises(ValidationError, match="Invalid IANA timezone"):
         ApiConfig(_env_file=None, display_timezone="Invalid/Zone")  # type: ignore[call-arg]
+
+    assert cfg.estimated_flow_lpm == 16.5
+    assert cfg.glycol_heat_cap_wh_per_l_k == 1.07
+    with pytest.raises(ValidationError):
+        ApiConfig(_env_file=None, estimated_flow_lpm=0.0)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        ApiConfig(_env_file=None, glycol_heat_cap_wh_per_l_k=0.4)  # type: ignore[call-arg]
+
+
+def test_weather_config_defaults_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "SPRSUN_WEATHER_LATITUDE",
+        "SPRSUN_WEATHER_LONGITUDE",
+        "SPRSUN_WEATHER_MODEL",
+        "SPRSUN_WEATHER_POLL_INTERVAL_S",
+        "SPRSUN_WEATHER_PAST_DAYS",
+        "SPRSUN_WEATHER_FORECAST_DAYS",
+        "SPRSUN_WEATHER_REQUEST_TIMEOUT_S",
+        "SPRSUN_WEATHER_STALE_THRESHOLD_S",
+        "SPRSUN_WEATHER_HEARTBEAT_PATH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg = WeatherConfig(_env_file=None, heartbeat_path="   ")  # type: ignore[call-arg]
+    assert cfg.latitude == pytest.approx(51.27)
+    assert cfg.longitude == pytest.approx(16.72)
+    assert cfg.model == "icon_seamless"
+    assert cfg.poll_interval_s == 3600
+    assert cfg.past_days == 7
+    assert cfg.forecast_days == 3
+    assert cfg.request_timeout_s == pytest.approx(15.0)
+    assert cfg.stale_threshold_s == pytest.approx(10800.0)
+    assert cfg.heartbeat_path is None
+
+    with pytest.raises(ValidationError, match="stale_threshold_s"):
+        WeatherConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            poll_interval_s=3600,
+            stale_threshold_s=1800.0,
+        )
+
+    with pytest.raises(ValidationError):
+        WeatherConfig(_env_file=None, forecast_days=8)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        WeatherConfig(_env_file=None, forecast_days=0)  # type: ignore[call-arg]

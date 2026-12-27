@@ -102,6 +102,12 @@ class DatabaseConfig(BaseSettings):
         return f"postgresql://{auth}@{self.host}:{self.port}/{quote_plus(self.name)}"
 
 
+def _empty_path_to_none(value: object) -> object:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
 class PollerConfig(BaseSettings):
     """Two-tier read-only poller cadence and resilience settings."""
 
@@ -123,10 +129,43 @@ class PollerConfig(BaseSettings):
 
     @field_validator("heartbeat_path", mode="before")
     @classmethod
-    def _empty_path_to_none(cls, value: object) -> object:
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
+    def _normalize_heartbeat_path(cls, value: object) -> object:
+        return _empty_path_to_none(value)
+
+
+class WeatherConfig(BaseSettings):
+    """Open-Meteo hourly ingestion and staleness settings."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_WEATHER_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    latitude: float = Field(default=51.27, ge=-90.0, le=90.0)
+    longitude: float = Field(default=16.72, ge=-180.0, le=180.0)
+    model: str = "icon_seamless"
+    poll_interval_s: int = Field(default=3600, ge=300, le=86400)
+    past_days: int = Field(default=7, ge=0, le=92)
+    forecast_days: int = Field(default=3, ge=1, le=7)
+    request_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
+    stale_threshold_s: float = Field(default=10800.0, gt=0.0)
+    heartbeat_path: Path | None = None
+
+    @field_validator("heartbeat_path", mode="before")
+    @classmethod
+    def _normalize_heartbeat_path(cls, value: object) -> object:
+        return _empty_path_to_none(value)
+
+    @model_validator(mode="after")
+    def _validate_stale_threshold(self) -> WeatherConfig:
+        if self.stale_threshold_s < self.poll_interval_s:
+            raise ValueError(
+                f"stale_threshold_s ({self.stale_threshold_s}) must be >= "
+                f"poll_interval_s ({self.poll_interval_s})"
+            )
+        return self
 
 
 class FoulingBand(BaseModel):
@@ -184,6 +223,8 @@ class ApiConfig(BaseSettings):
     fouling_bands_kw: list[FoulingBand] = Field(
         default_factory=lambda: list(DEFAULT_FOULING_BANDS_KW)
     )
+    estimated_flow_lpm: float = Field(default=16.5, gt=0.0, le=200.0)
+    glycol_heat_cap_wh_per_l_k: float = Field(default=1.07, gt=0.5, le=1.5)
 
     @field_validator("display_timezone")
     @classmethod
