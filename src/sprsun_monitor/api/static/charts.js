@@ -104,10 +104,13 @@ export function buildTimeSeriesData(tsMs, values, gapCapped = null) {
   return out;
 }
 
-const STATE_BAND_COLORS = {
-  defrost: "rgba(59, 130, 246, 0.14)",
-  shutdown: "rgba(148, 163, 184, 0.16)",
-};
+function stateBandColors(dark) {
+  return {
+    heating: dark ? "rgba(249, 115, 22, 0.13)" : "rgba(249, 115, 22, 0.09)",
+    defrost: dark ? "rgba(59, 130, 246, 0.22)" : "rgba(59, 130, 246, 0.15)",
+    shutdown: "rgba(148, 163, 184, 0.16)",
+  };
+}
 
 const STATE_LABELS = {
   heating: "Heating",
@@ -118,23 +121,44 @@ const STATE_LABELS = {
 
 /**
  * Build ECharts `markArea` intervals from columnar `series.operating_state`.
- * Shades only `defrost` (light blue) and `shutdown` (neutral gray), breaking
- * runs on `gapCapped[i] === true` so outages are never bridged.
+ * Always shades `shutdown` (neutral gray); when `showActiveStates` is true,
+ * also shades `heating` (warm orange) and `defrost` (cool blue). `standby`
+ * stays unshaded. Breaks runs on `gapCapped[i] === true` so outages are never bridged.
  */
-export function buildOperatingStateMarkArea(tsMs, states, gapCapped = null) {
+export function buildOperatingStateMarkArea(
+  tsMs,
+  states,
+  gapCapped = null,
+  { showActiveStates = true, dark = false } = {}
+) {
   if (!Array.isArray(tsMs) || !Array.isArray(states) || tsMs.length === 0) {
     return [];
   }
+  const colors = stateBandColors(dark);
   const areas = [];
   let activeState = null;
   let runStartIdx = -1;
 
+  const isShaded = (raw) => {
+    if (raw === "shutdown") return raw;
+    if (showActiveStates && (raw === "heating" || raw === "defrost")) return raw;
+    return null;
+  };
+
   const flush = (endIdx) => {
     if (!activeState || runStartIdx < 0 || endIdx < runStartIdx) return;
-    const color = STATE_BAND_COLORS[activeState];
+    const color = colors[activeState];
     if (!color) return;
     const startMs = tsMs[runStartIdx];
-    const endMs = endIdx === runStartIdx ? tsMs[endIdx] + 25_000 : tsMs[endIdx];
+    const hasNext =
+      endIdx + 1 < tsMs.length && !(gapCapped && gapCapped[endIdx + 1] === true);
+    const endMs = hasNext
+      ? endIdx === runStartIdx
+        ? Math.min(tsMs[endIdx] + 25_000, tsMs[endIdx + 1])
+        : tsMs[endIdx + 1]
+      : endIdx === runStartIdx
+        ? tsMs[endIdx] + 25_000
+        : tsMs[endIdx];
     areas.push([
       { xAxis: startMs, itemStyle: { color } },
       { xAxis: endMs },
@@ -142,8 +166,7 @@ export function buildOperatingStateMarkArea(tsMs, states, gapCapped = null) {
   };
 
   for (let i = 0; i < tsMs.length; i += 1) {
-    const raw = states[i];
-    const st = raw === "defrost" || raw === "shutdown" ? raw : null;
+    const st = isShaded(states[i]);
     const hasGap = Boolean(gapCapped && gapCapped[i] === true && i > 0);
     if (hasGap && activeState !== null) {
       flush(i - 1);
@@ -291,6 +314,7 @@ export class DashboardCharts {
   renderOverview(telemetry, metadata, options) {
     const {
       showRefrigerant = false,
+      showStateBands = true,
       preserveZoom = false,
       tz = "UTC",
     } = options;
@@ -319,7 +343,12 @@ export class DashboardCharts {
         stateByTs.set(tsMs[i], states[i]);
       }
     }
-    const markAreaData = states ? buildOperatingStateMarkArea(tsMs, states, gc) : [];
+    const markAreaData = states
+      ? buildOperatingStateMarkArea(tsMs, states, gc, {
+          showActiveStates: showStateBands,
+          dark: isDarkMode(),
+        })
+      : [];
 
     const dataZoom = this._buildOverviewDataZoom(preserveZoom);
     const tempsChart = this._ensure("temps", "chart-temps", { overview: true });
@@ -487,7 +516,7 @@ export class DashboardCharts {
         },
         grid: {
           left: 48,
-          right: 24,
+          right: 36,
           top: 48,
           bottom: 44,
         },
@@ -568,7 +597,7 @@ export class DashboardCharts {
         },
         grid: {
           left: 48,
-          right: 24,
+          right: 36,
           top: 40,
           bottom: 44,
         },

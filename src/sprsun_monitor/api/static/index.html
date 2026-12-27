@@ -124,7 +124,7 @@
         <div class="panel-header">
           <div>
             <h2>Temperatures (°C)</h2>
-            <p class="panel-note">B2, B1, B8, and B3 on a single °C axis with Defrost (blue) and Shutdown (gray) state bands</p>
+            <p class="panel-note">B2, B1, B8, and B3 on a single °C axis • Bands: Heating (orange), Defrost (blue), Shutdown (gray), Standby (none)</p>
           </div>
           <div class="panel-tools">
             <span class="badge" id="telemetry-res-badge">raw</span>
@@ -138,6 +138,10 @@
                 <option value="1h">1h</option>
                 <option value="1d">1d</option>
               </select>
+            </label>
+            <label class="inline-check" title="Shade Heating (orange) and Defrost (blue); Standby stays unshaded">
+              <input type="checkbox" id="toggle-state-bands" checked>
+              <span>Heating / Defrost bands</span>
             </label>
             <label class="inline-check">
               <input type="checkbox" id="toggle-refrigerant">

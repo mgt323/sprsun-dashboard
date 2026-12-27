@@ -47,6 +47,7 @@ const state = {
   foulingMinSamples: 10,
   snapshotReason: "",
   showRefrigerant: false,
+  showStateBands: true,
   hideConstantBits: false,
   paused: false,
   telemetryCache: null, // Latest full/merged TelemetryResponse
@@ -487,6 +488,7 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
   updateOverviewBadges(telemetry);
   charts.renderOverview(telemetry, state.metadata, {
     showRefrigerant: state.showRefrigerant,
+    showStateBands: state.showStateBands,
     preserveZoom: !resetZoom,
     tz: state.tz,
   });
@@ -559,6 +561,7 @@ async function pollLiveAndTail() {
     updateOverviewBadges(merged);
     charts.renderOverview(merged, state.metadata, {
       showRefrigerant: state.showRefrigerant,
+      showStateBands: state.showStateBands,
       preserveZoom: true,
       tz: state.tz,
     });
@@ -986,11 +989,24 @@ function bindEvents() {
     loadActiveTab({ resetZoom: false });
   });
 
+  $("toggle-state-bands")?.addEventListener("change", (e) => {
+    state.showStateBands = e.target.checked;
+    if (state.telemetryCache) {
+      charts.renderOverview(state.telemetryCache, state.metadata, {
+        showRefrigerant: state.showRefrigerant,
+        showStateBands: state.showStateBands,
+        preserveZoom: true,
+        tz: state.tz,
+      });
+    }
+  });
+
   $("toggle-refrigerant")?.addEventListener("change", (e) => {
     state.showRefrigerant = e.target.checked;
     if (state.telemetryCache) {
       charts.renderOverview(state.telemetryCache, state.metadata, {
         showRefrigerant: state.showRefrigerant,
+        showStateBands: state.showStateBands,
         preserveZoom: true,
         tz: state.tz,
       });
@@ -1034,6 +1050,7 @@ function bindEvents() {
     if (state.activeTab === "overview" && state.telemetryCache) {
       charts.renderOverview(state.telemetryCache, state.metadata, {
         showRefrigerant: state.showRefrigerant,
+        showStateBands: state.showStateBands,
         preserveZoom: true,
         tz: state.tz,
       });
