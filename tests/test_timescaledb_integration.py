@@ -268,7 +268,7 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                 )
             )
 
-        # Defrost rows (both fan feedbacks = 0)
+        # Defrost rows (both fan feedbacks = 0): last defrost row at t + 10m + 50s
         for idx in range(3):
             ts_row = t + timedelta(minutes=10, seconds=25 * idx)
             spring_rows.append(
@@ -289,6 +289,53 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                     raw_fc02_178_186_mask=0,
                     valid_hours=25.0 / 3600.0,
                     poll_latency_ms=95.0,
+                )
+            )
+
+        last_defrost_ts = t + timedelta(minutes=10, seconds=50)
+        # Post-defrost soak rows (+60 s and +150 s after last defrost -> MUST be excluded)
+        for offset_s in (60, 150):
+            spring_rows.append(
+                TelemetryFastRow(
+                    ts=last_defrost_ts + timedelta(seconds=offset_s),
+                    inlet_temp_c=30.0,
+                    outlet_temp_c=39.0,
+                    outdoor_temp_c=38.0,
+                    hot_water_temp_c=34.0,
+                    comp_act_speed_rps=50.0,
+                    motor_power_kw=1.4,
+                    motor_voltage_v=150,
+                    motor_current_a=6.0,
+                    dc_fan1_feedback_rpm=0,
+                    dc_fan2_feedback_rpm=500,
+                    pump_output_pct=100.0,
+                    raw_fc02_0_14_mask=(1 << 8),
+                    raw_fc02_178_186_mask=0,
+                    valid_hours=25.0 / 3600.0,
+                    poll_latency_ms=90.0,
+                )
+            )
+
+        # Steady mid-band recovery rows (+240 s and +265 s after last defrost -> MUST be included)
+        for offset_s in (240, 265):
+            spring_rows.append(
+                TelemetryFastRow(
+                    ts=last_defrost_ts + timedelta(seconds=offset_s),
+                    inlet_temp_c=30.0,
+                    outlet_temp_c=35.0,
+                    outdoor_temp_c=1.0,
+                    hot_water_temp_c=34.0,
+                    comp_act_speed_rps=50.0,
+                    motor_power_kw=1.4,
+                    motor_voltage_v=150,
+                    motor_current_a=6.0,
+                    dc_fan1_feedback_rpm=0,
+                    dc_fan2_feedback_rpm=500,
+                    pump_output_pct=100.0,
+                    raw_fc02_0_14_mask=(1 << 8),
+                    raw_fc02_178_186_mask=0,
+                    valid_hours=25.0 / 3600.0,
+                    poll_latency_ms=90.0,
                 )
             )
 
@@ -433,7 +480,7 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                 assert bucketed[0].fc02_bits[179].duty_pct > 0.0
                 assert bucketed[0].fc02_bits[179].any_active is True
 
-                # (d) Fouling excludes defrost & tank-bleed rows and masks sub-min_samples bands
+                # (d) Fouling excludes defrost, 3-min post-defrost soak, & tank-bleed rows
                 cal = ro_repo.get_active_calibration()
                 api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
                 raw_bands = [
@@ -449,10 +496,18 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
                     min_samples=10,
                 )
                 assert len(foul_days) == 1
-                assert foul_days[0].bands["mid"].sample_count == 12
+                assert foul_days[0].bands["mid"].sample_count == 14
                 assert foul_days[0].bands["mid"].median_delta_t_c == pytest.approx(5.0)
+                assert foul_days[0].avg_outdoor_temp_c == pytest.approx((14 * 1.0 + 2 * 2.0) / 16)
                 assert foul_days[0].bands["low"].sample_count == 2
                 assert foul_days[0].bands["low"].median_delta_t_c is None
+
+                # Verify bounded DHW trend sample fetch against TimescaleDB
+                dhw_samples = ro_repo.fetch_dhw_trend_samples(
+                    t + timedelta(minutes=10), window_minutes=60
+                )
+                assert len(dhw_samples) >= 12
+                assert all(s[1] == pytest.approx(34.0) for s in dhw_samples)
             finally:
                 pool.close()
 
@@ -463,18 +518,25 @@ def test_phase3_readonly_pool_dst_fc02_fouling_and_api_end_to_end() -> None:
             with TestClient(web_app) as client:
                 assert client.get("/health").status_code == 200
                 assert client.get("/api/v1/metadata").status_code == 200
-                assert client.get("/api/v1/live").status_code == 200
-                assert (
-                    client.get(
-                        "/api/v1/telemetry",
-                        params={
-                            "start": spring_start.isoformat(),
-                            "end": spring_end.isoformat(),
-                            "resolution": "raw",
-                        },
-                    ).status_code
-                    == 200
+                live_resp = client.get("/api/v1/live")
+                assert live_resp.status_code == 200
+                assert live_resp.json()["operating_state"] in {
+                    "heating",
+                    "defrost",
+                    "standby",
+                    "shutdown",
+                }
+                tel_resp = client.get(
+                    "/api/v1/telemetry",
+                    params={
+                        "start": spring_start.isoformat(),
+                        "end": spring_end.isoformat(),
+                        "resolution": "raw",
+                    },
                 )
+                assert tel_resp.status_code == 200
+                tel_body = tel_resp.json()
+                assert len(tel_body["series"]["operating_state"]) == len(tel_body["ts"])
                 assert (
                     client.get(
                         "/api/v1/energy",

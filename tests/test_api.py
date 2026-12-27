@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -19,6 +20,12 @@ from sprsun_monitor.energy.models import (
     EnergySummary,
     PowerCalibration,
 )
+from sprsun_monitor.energy.state import (
+    FC02_D03_DEFROST_BIT,
+    classify_operating_state,
+    compute_dhw_trend_c_per_h,
+)
+from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import (
     ConfigSnapshotRow,
@@ -361,16 +368,24 @@ def test_live_empty_active_stale_and_nullable_masks(
     body = empty.json()
     assert body["has_data"] is False
     assert body["is_stale"] is True
+    assert body["operating_state"] is None
+    assert body["dhw_trend_c_per_h"] is None
     assert body["candidates"] == {}
     assert body["fc02"] == {}
     assert body["power_w"] is None
 
-    # Active sample with nullable 178..186 mask
+    # Active sample with nullable 178..186 mask and 30-min warming DHW trend
     repo.latest_telemetry = _sample_row(
         NOW_UTC - timedelta(seconds=120),
         mask0=(1 << 6) | (1 << 8),
         mask178=None,
     )
+    t_latest = NOW_UTC - timedelta(seconds=120)
+    repo.dhw_trend_samples = [
+        (t_latest - timedelta(minutes=30), 37.0, False),
+        (t_latest - timedelta(minutes=15), 37.5, False),
+        (t_latest, 38.0, False),
+    ]
     repo.latest_diagnostic = PollDiagnosticRow(
         ts=NOW_UTC - timedelta(seconds=120),
         tier="fast",
@@ -384,6 +399,8 @@ def test_live_empty_active_stale_and_nullable_masks(
     assert data["has_data"] is True
     assert data["is_stale"] is True  # 120s > 90s
     assert data["selected_model"] == "direct"
+    assert data["operating_state"] == "heating"
+    assert data["dhw_trend_c_per_h"] == pytest.approx(2.0)
     assert data["temperatures"]["delta_t_c"] == pytest.approx(5.0)
     assert data["temperatures"]["dhw_minus_outlet_c"] == pytest.approx(2.0)
     assert data["actuators"]["fan_rpm"] == pytest.approx(450.0)
@@ -400,7 +417,11 @@ def test_telemetry_raw_and_bucketed_columnar_payloads(
     client, repo = _make_client(fw2325_mock_register_map)
     repo.raw_rows = [
         _sample_row(NOW_UTC - timedelta(seconds=50), gap_capped=False),
-        _sample_row(NOW_UTC - timedelta(seconds=25), gap_capped=True),
+        _sample_row(
+            NOW_UTC - timedelta(seconds=25),
+            gap_capped=True,
+            mask0=(1 << 6) | (1 << 8) | (1 << FC02_D03_DEFROST_BIT),
+        ),
     ]
 
     raw_res = client.get("/api/v1/telemetry?preset=24h")
@@ -414,6 +435,7 @@ def test_telemetry_raw_and_bucketed_columnar_payloads(
     assert raw["series"]["dhw_minus_outlet_c"] == [2.0, 2.0]
     assert raw["series"]["unit_status_candidate"] == [1, 1]
     assert raw["series"]["drive_temp_candidate"] == [26.5, 26.5]
+    assert raw["series"]["operating_state"] == ["heating", "defrost"]
     assert raw["relays"]["mode"] == "stepped"
     assert raw["relays"]["bits"]["do2_fan_low_speed"]["values"] == [1, 1]
 
@@ -448,6 +470,7 @@ def test_telemetry_raw_and_bucketed_columnar_payloads(
     assert buck["series"]["dhw_minus_outlet_c"] == [1.5]
     assert buck["series"]["unit_status_candidate"] is None
     assert buck["series"]["drive_temp_candidate"] is None
+    assert buck["series"]["operating_state"] is None
     assert buck["series"]["power_pump_w"] == [93.0]
     assert buck["relays"]["mode"] == "duty_cycle"
     assert buck["relays"]["bits"]["do2_fan_low_speed"]["duty_pct"] == [50.0]
@@ -643,3 +666,83 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     app_js = client.get("/static/app.js")
     assert app_js.status_code == 200
     assert app_js.headers.get("cache-control") == "no-cache"
+
+
+def test_classify_operating_state_all_modes_and_nulls() -> None:
+    assert classify_operating_state(50.0, 450.0, 100.0, 0) == "heating"
+    assert classify_operating_state(50.0, 0.0, 100.0, 0) == "defrost"
+    assert (
+        classify_operating_state(50.0, 450.0, 100.0, 1 << FC02_D03_DEFROST_BIT) == "defrost"
+    )
+    assert classify_operating_state(0.0, 0.0, 100.0, 0) == "standby"
+    assert classify_operating_state(0.0, 0.0, 0.0, 0) == "shutdown"
+    assert classify_operating_state(None, None, None, None) == "shutdown"
+    assert classify_operating_state(40.0, None, None, None) == "defrost"
+
+
+def test_compute_dhw_trend_ols_and_gap_isolation() -> None:
+    t0 = NOW_UTC - timedelta(minutes=60)
+    assert compute_dhw_trend_c_per_h([]) is None
+    assert compute_dhw_trend_c_per_h([(t0, 40.0, False)]) is None
+
+    # < 15 min span returns None
+    short = [
+        (t0, 40.0, False),
+        (t0 + timedelta(minutes=10), 41.0, False),
+    ]
+    assert compute_dhw_trend_c_per_h(short) is None
+
+    # Positive warming slope (+2.0 °C/h) skipping None B8 reading
+    warming = [
+        (t0, 40.0, False),
+        (t0 + timedelta(minutes=15), None, False),
+        (t0 + timedelta(minutes=30), 41.0, False),
+        (t0 + timedelta(minutes=60), 42.0, False),
+    ]
+    assert compute_dhw_trend_c_per_h(warming) == pytest.approx(2.0)
+
+    # Negative cooling slope (-1.5 °C/h)
+    cooling = [
+        (t0, 43.0, False),
+        (t0 + timedelta(minutes=20), 42.5, False),
+        (t0 + timedelta(minutes=40), 42.0, False),
+    ]
+    assert compute_dhw_trend_c_per_h(cooling) == pytest.approx(-1.5)
+
+    # gap_capped truncates pre-outage points (post-gap span < 15 min -> None)
+    short_after_gap = [
+        (t0, 40.0, False),
+        (t0 + timedelta(minutes=50), 45.0, True),
+        (t0 + timedelta(minutes=60), 45.5, False),
+    ]
+    assert compute_dhw_trend_c_per_h(short_after_gap) is None
+
+    # gap_capped truncates pre-outage points (post-gap span >= 15 min -> post-gap slope only)
+    long_after_gap = [
+        (t0, 30.0, False),
+        (t0 + timedelta(minutes=30), 45.0, True),
+        (t0 + timedelta(minutes=45), 44.5, False),
+        (t0 + timedelta(minutes=60), 44.0, False),
+    ]
+    assert compute_dhw_trend_c_per_h(long_after_gap) == pytest.approx(-2.0)
+
+
+def test_metadata_emits_dec27_register_labels_from_live_yaml() -> None:
+    live_yaml = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+    reg_map = load_register_map(live_yaml)
+    client, _repo = _make_client(reg_map)
+
+    res = client.get("/api/v1/metadata")
+    assert res.status_code == 200
+    data = res.json()
+
+    reg_by_key = {r["key"]: r for r in data["registers"]}
+    assert reg_by_key["drive_temp_candidate"]["name"] == "Discharge Superheat (FC03@208)"
+    assert reg_by_key["drive_temp_candidate"]["unit"] == "K"
+
+    bits_by_addr = {b["address"]: b for b in data["fc02_bits"]}
+    assert "Power-ON" in bits_by_addr[0]["label"]
+    assert "flow switch" not in bits_by_addr[0]["label"].lower()
+    assert "Flow Switch NC" in bits_by_addr[1]["label"]
+    assert bits_by_addr[178]["key"] == "di_status_178_pump_mirror_candidate"
+    assert bits_by_addr[183]["key"] == "di_status_183_power_on_mirror_candidate"

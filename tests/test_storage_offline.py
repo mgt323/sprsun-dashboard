@@ -411,6 +411,35 @@ def test_readonly_repository_bucketed_fc02_fouling_diagnostics_and_snapshots() -
         "COALESCE(NULLIF(dc_fan2_feedback_rpm, 0), dc_fan1_feedback_rpm, 0) > 0" in sql
         for sql, _ in pool_foul.executed
     )
+    foul_sql, foul_params = pool_foul.executed[0]
+    assert "WITH windowed AS" in foul_sql
+    assert "comp_act_speed_rps > 0" in foul_sql
+    assert "(COALESCE(raw_fc02_0_14_mask, 0) & (1 << 7)) <> 0" in foul_sql
+    assert "INTERVAL '3 minutes' PRECEDING AND CURRENT ROW" in foul_sql
+    assert "WHEN dc_fan2_feedback_rpm IS NOT NULL" in foul_sql
+    assert "NOT COALESCE(recent_defrost, FALSE)" in foul_sql
+    assert foul_params[0] == t0 - timedelta(minutes=3)
+
+    # 2b. Bounded DHW trend sample fetch
+    dhw_pool = StubPool(
+        lambda _sql, _params: [
+            (t0 - timedelta(minutes=30), 40.0, False),
+            (t0 - timedelta(minutes=10), None, True),
+            (t0, 41.2, False),
+        ]
+    )
+    dhw_repo = ReadOnlyStorageRepository(dhw_pool)
+    dhw_samples = dhw_repo.fetch_dhw_trend_samples(t0, window_minutes=60)
+    assert len(dhw_samples) == 3
+    assert dhw_samples[0] == (t0 - timedelta(minutes=30), 40.0, False)
+    assert dhw_samples[1] == (t0 - timedelta(minutes=10), None, True)
+    assert dhw_samples[2] == (t0, 41.2, False)
+    dhw_sql, dhw_params = dhw_pool.executed[0]
+    assert "ts >= %s AND ts <= %s" in dhw_sql
+    assert "ORDER BY ts ASC" in dhw_sql
+    assert dhw_params == (t0 - timedelta(minutes=60), t0)
+    with pytest.raises(ValueError, match="window_minutes must be >= 1"):
+        dhw_repo.fetch_dhw_trend_samples(t0, window_minutes=0)
 
     # 3. Diagnostics summary (missing slow tier defaults to 0/None) + series + recent_errors
     def diag_handler(sql: str, _params: Any) -> list[Any]:
