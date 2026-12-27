@@ -245,3 +245,43 @@ class DiagnosticsReport(BaseModel):
     summary: DiagnosticsSummary
     series: list[DiagnosticsBucketRow] = Field(default_factory=list)
     recent_errors: list[PollDiagnosticRow] = Field(default_factory=list)
+
+
+class ActivePowerBucketPoint(BaseModel):
+    """Clean active-heating power bucket versus outdoor B3 and return B1."""
+
+    bucket_start: datetime
+    clean_outdoor_temp_c: float
+    avg_inlet_temp_c: float | None = None
+    avg_comp_speed_rps: float | None = None
+    avg_total_kw: float
+    avg_comp_kw: float
+    sample_count: int
+
+
+class DailySignaturePoint(BaseModel):
+    """Local-day energy total versus clean daily average outdoor temperature."""
+
+    day_start: datetime
+    coverage_pct: float
+    is_complete: bool
+    clean_outdoor_temp_c: float | None = None
+    total_kwh: float
+    comp_kwh: float
+    comp_run_hours: float
+    defrost_count: int
+    defrost_minutes: float
+
+
+class EnergyTemperatureProfile(BaseModel):
+    """Dual dataset backing Active Power and Daily Energy Signature scatter plots."""
+
+    start: datetime
+    end: datetime
+    daily_start: datetime
+    daily_end: datetime
+    tz: str
+    model: Literal["vi", "direct"]
+    bucket_size: Literal["15m", "1h"]
+    active_power: list[ActivePowerBucketPoint] = Field(default_factory=list)
+    daily_signature: list[DailySignaturePoint] = Field(default_factory=list)

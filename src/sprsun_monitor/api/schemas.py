@@ -14,6 +14,7 @@ from sprsun_monitor.registers.schema import DeviceMetadata
 from sprsun_monitor.storage.models import (
     DiagnosticsBucketRow,
     DiagnosticsSummary,
+    EnergyTemperatureProfile,
     PollDiagnosticRow,
 )
 
@@ -191,6 +192,10 @@ class EnergyResponse(EnergySummary):
     """Energy breakdown response extending `EnergySummary` with echoed `tz`."""
 
     tz: str
+
+
+class EnergyTemperatureProfileResponse(EnergyTemperatureProfile):
+    """Dual scatter payload from `GET /api/v1/energy/temperature-profile`."""
 
 
 class FoulingBandSeries(BaseModel):

@@ -10,14 +10,18 @@ import psycopg
 import psycopg_pool
 
 from sprsun_monitor.config import validate_iana_timezone
+from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
 from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.models import (
+    ActivePowerBucketPoint,
     ConfigSnapshotRow,
+    DailySignaturePoint,
     DiagnosticsBucketRow,
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
+    EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
     PollDiagnosticRow,
@@ -85,6 +89,28 @@ def _opt_int(val: Any) -> int | None:
 
 def _opt_bool(val: Any) -> bool | None:
     return bool(val) if val is not None else None
+
+
+def _is_defrost_sql_expr(d03_bit: int) -> str:
+    """Return shared SQL defrost predicate matching `resolve_fan_rpm()` NULL fallback."""
+    return f"""(
+        (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
+        OR (
+            comp_act_speed_rps > 0
+            AND (
+                CASE
+                    WHEN dc_fan2_feedback_rpm IS NOT NULL
+                      OR dc_fan1_feedback_rpm IS NOT NULL
+                    THEN COALESCE(
+                        NULLIF(dc_fan2_feedback_rpm, 0),
+                        dc_fan1_feedback_rpm,
+                        0
+                    )
+                    ELSE COALESCE(fan_output_pct, 0)
+                END
+            ) = 0
+        )
+    )"""
 
 
 def _telemetry_row_from_db(row: Sequence[Any]) -> TelemetryFastRow:
@@ -461,6 +487,7 @@ class ReadOnlyStorageRepository:
         end_utc = _ensure_utc(end)
         lookback_start_utc = start_utc - timedelta(minutes=3)
         d03_bit = FC02_D03_DEFROST_BIT
+        is_defrost_sql = _is_defrost_sql_expr(d03_bit)
         raw_load_expr = (
             "motor_power_kw" if model == "direct" else "(motor_voltage_v * motor_current_a)"
         )
@@ -490,24 +517,7 @@ class ReadOnlyStorageRepository:
                     dc_fan1_feedback_rpm,
                     dc_fan2_feedback_rpm,
                     {raw_load_expr} AS raw_load,
-                    BOOL_OR(
-                        (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
-                        OR (
-                            comp_act_speed_rps > 0
-                            AND (
-                                CASE
-                                    WHEN dc_fan2_feedback_rpm IS NOT NULL
-                                      OR dc_fan1_feedback_rpm IS NOT NULL
-                                    THEN COALESCE(
-                                        NULLIF(dc_fan2_feedback_rpm, 0),
-                                        dc_fan1_feedback_rpm,
-                                        0
-                                    )
-                                    ELSE COALESCE(fan_output_pct, 0)
-                                END
-                            ) = 0
-                        )
-                    ) OVER (
+                    BOOL_OR({is_defrost_sql}) OVER (
                         ORDER BY ts
                         RANGE BETWEEN INTERVAL '3 minutes' PRECEDING AND CURRENT ROW
                     ) AS recent_defrost
@@ -577,6 +587,264 @@ class ReadOnlyStorageRepository:
                     )
                 )
             return out
+
+        return self._run_db(_op)
+
+    def query_energy_temperature_profile(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        model: Literal["vi", "direct"] | None = None,
+        tz: str,
+    ) -> EnergyTemperatureProfile:
+        """Query clean active-heating power buckets and 1d energy signature in one checkout."""
+        validated_tz = validate_iana_timezone(tz)
+        if model is not None and model not in ("vi", "direct"):
+            raise ValueError(f"Unsupported compressor power model: {model!r}")
+
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+        span = end_utc - start_utc
+        if span <= timedelta(days=7):
+            bucket_size: Literal["15m", "1h"] = "15m"
+            pg_interval = "15 minutes"
+            min_samples = 5
+        else:
+            bucket_size = "1h"
+            pg_interval = "1 hour"
+            min_samples = 10
+
+        active_lookback_utc = start_utc - timedelta(minutes=3)
+        daily_end_utc = end_utc
+        daily_start_utc = min(start_utc, end_utc - timedelta(days=30))
+        if (daily_end_utc - daily_start_utc) > timedelta(days=400):
+            daily_start_utc = daily_end_utc - timedelta(days=400)
+        daily_lookback_utc = daily_start_utc - timedelta(minutes=10)
+
+        d03_bit = FC02_D03_DEFROST_BIT
+        is_defrost_sql = _is_defrost_sql_expr(d03_bit)
+
+        active_sql = f"""
+            WITH windowed AS (
+                SELECT
+                    ts,
+                    outdoor_temp_c,
+                    inlet_temp_c,
+                    comp_act_speed_rps,
+                    motor_voltage_v,
+                    valid_hours,
+                    compressor_run_hours,
+                    motor_kwh_raw,
+                    motor_vi_kvah,
+                    fan_on_hours,
+                    fan_cubic_hours,
+                    pump_on_hours,
+                    pump_cubic_hours,
+                    chassis_heater_hours,
+                    crank_heater_hours,
+                    backup_heater_hours,
+                    gap_capped,
+                    MAX(CASE WHEN {is_defrost_sql} THEN ts END) OVER (
+                        ORDER BY ts
+                    ) AS last_defrost_ts
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+                  AND (
+                      comp_act_speed_rps > 0
+                      OR (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
+                  )
+            )
+            SELECT
+                time_bucket(%s::interval, ts) AS bucket_start,
+                {_BASIS_AND_COUNT_COLUMNS},
+                AVG(outdoor_temp_c),
+                AVG(inlet_temp_c),
+                AVG(comp_act_speed_rps)
+            FROM windowed
+            WHERE ts >= %s AND ts < %s
+              AND comp_act_speed_rps > 0
+              AND motor_voltage_v > 0
+              AND (last_defrost_ts IS NULL OR ts > last_defrost_ts + INTERVAL '3 minutes')
+            GROUP BY 1
+            HAVING COUNT(*) >= %s
+               AND COALESCE(SUM(valid_hours), 0.0) > 0.0
+               AND AVG(outdoor_temp_c) IS NOT NULL
+            ORDER BY 1
+        """
+
+        daily_sql = f"""
+            WITH base AS (
+                SELECT
+                    ts,
+                    outdoor_temp_c,
+                    interval_s,
+                    gap_capped,
+                    valid_hours,
+                    compressor_run_hours,
+                    motor_kwh_raw,
+                    motor_vi_kvah,
+                    fan_on_hours,
+                    fan_cubic_hours,
+                    pump_on_hours,
+                    pump_cubic_hours,
+                    chassis_heater_hours,
+                    crank_heater_hours,
+                    backup_heater_hours,
+                    {is_defrost_sql} AS is_defrost
+                FROM telemetry_fast
+                WHERE ts >= %s AND ts < %s
+            ),
+            tagged AS (
+                SELECT
+                    ts,
+                    outdoor_temp_c,
+                    interval_s,
+                    gap_capped,
+                    valid_hours,
+                    compressor_run_hours,
+                    motor_kwh_raw,
+                    motor_vi_kvah,
+                    fan_on_hours,
+                    fan_cubic_hours,
+                    pump_on_hours,
+                    pump_cubic_hours,
+                    chassis_heater_hours,
+                    crank_heater_hours,
+                    backup_heater_hours,
+                    is_defrost,
+                    MAX(CASE WHEN is_defrost THEN ts END) OVER (
+                        ORDER BY ts
+                    ) AS last_defrost_ts,
+                    MAX(CASE WHEN is_defrost THEN ts END) OVER (
+                        ORDER BY ts
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                    ) AS prev_defrost_ts
+                FROM base
+            )
+            SELECT
+                time_bucket('1 day', ts, %s) AS day_start,
+                {_BASIS_AND_COUNT_COLUMNS},
+                AVG(outdoor_temp_c) FILTER (
+                    WHERE last_defrost_ts IS NULL OR ts > last_defrost_ts + INTERVAL '3 minutes'
+                ) AS clean_outdoor_temp_c,
+                COUNT(*) FILTER (
+                    WHERE is_defrost
+                      AND (
+                          prev_defrost_ts IS NULL
+                          OR ts > prev_defrost_ts + INTERVAL '10 minutes'
+                      )
+                ) AS defrost_count,
+                COALESCE(
+                    SUM(COALESCE(interval_s, 0.0)) FILTER (WHERE is_defrost AND NOT gap_capped),
+                    0.0
+                ) / 60.0 AS defrost_minutes
+            FROM tagged
+            WHERE ts >= %s AND ts < %s
+            GROUP BY 1
+            ORDER BY 1
+        """
+
+        def _op(conn: Any) -> EnergyTemperatureProfile:
+            cal = _fetch_active_calibration(conn)
+            selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    active_sql,
+                    (
+                        active_lookback_utc,
+                        end_utc,
+                        pg_interval,
+                        start_utc,
+                        end_utc,
+                        min_samples,
+                    ),
+                )
+                active_rows = list(cur.fetchall())
+
+                cur.execute(
+                    daily_sql,
+                    (
+                        daily_lookback_utc,
+                        daily_end_utc,
+                        validated_tz,
+                        daily_start_utc,
+                        daily_end_utc,
+                    ),
+                )
+                daily_rows = list(cur.fetchall())
+
+            active_points: list[ActivePowerBucketPoint] = []
+            for row in active_rows:
+                basis = _basis_from_row(row, offset=1)
+                sample_count = int(row[12] or 0)
+                clean_b3 = _opt_float(row[14])
+                if basis.valid_hours <= 0.0 or clean_b3 is None:
+                    continue
+                energy = evaluate_basis_energy(basis, cal)
+                total_kwh = (
+                    energy.total_kwh_vi if selected_model == "vi" else energy.total_kwh_direct
+                )
+                comp_kwh = energy.comp_kwh_vi if selected_model == "vi" else energy.comp_kwh_direct
+                active_points.append(
+                    ActivePowerBucketPoint(
+                        bucket_start=_ensure_utc(row[0]),
+                        clean_outdoor_temp_c=round(clean_b3, 2),
+                        avg_inlet_temp_c=(
+                            round(v, 2) if (v := _opt_float(row[15])) is not None else None
+                        ),
+                        avg_comp_speed_rps=(
+                            round(v, 2) if (v := _opt_float(row[16])) is not None else None
+                        ),
+                        avg_total_kw=round(total_kwh / basis.valid_hours, 3),
+                        avg_comp_kw=round(comp_kwh / basis.valid_hours, 3),
+                        sample_count=sample_count,
+                    )
+                )
+
+            daily_points: list[DailySignaturePoint] = []
+            for row in daily_rows:
+                day_start = _ensure_utc(row[0])
+                day_end = _bucket_end_utc(day_start, "1d", validated_tz)
+                expected_hours = (day_end - day_start).total_seconds() / 3600.0
+                basis = _basis_from_row(row, offset=1)
+                coverage_pct = (
+                    round(min(100.0, (basis.valid_hours / expected_hours) * 100.0), 1)
+                    if expected_hours > 0.0
+                    else 0.0
+                )
+                energy = evaluate_basis_energy(basis, cal)
+                total_kwh = (
+                    energy.total_kwh_vi if selected_model == "vi" else energy.total_kwh_direct
+                )
+                comp_kwh = energy.comp_kwh_vi if selected_model == "vi" else energy.comp_kwh_direct
+                clean_b3 = _opt_float(row[14])
+                daily_points.append(
+                    DailySignaturePoint(
+                        day_start=day_start,
+                        coverage_pct=coverage_pct,
+                        is_complete=coverage_pct >= 80.0,
+                        clean_outdoor_temp_c=round(clean_b3, 2) if clean_b3 is not None else None,
+                        total_kwh=round(total_kwh, 3),
+                        comp_kwh=round(comp_kwh, 3),
+                        comp_run_hours=round(basis.compressor_run_hours, 2),
+                        defrost_count=int(row[15] or 0),
+                        defrost_minutes=round(float(row[16] or 0.0), 1),
+                    )
+                )
+
+            return EnergyTemperatureProfile(
+                start=start_utc,
+                end=end_utc,
+                daily_start=daily_start_utc,
+                daily_end=daily_end_utc,
+                tz=validated_tz,
+                model=selected_model,
+                bucket_size=bucket_size,
+                active_power=active_points,
+                daily_signature=daily_points,
+            )
 
         return self._run_db(_op)
 

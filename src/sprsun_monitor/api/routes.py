@@ -21,6 +21,7 @@ from sprsun_monitor.api.schemas import (
     DiagnosticsResponse,
     DutyCycleRelaySeries,
     EnergyResponse,
+    EnergyTemperatureProfileResponse,
     FoulingBandSeries,
     FoulingResponse,
     HealthResponse,
@@ -697,6 +698,36 @@ def get_energy(
         tz=validated_tz,
     )
     return EnergyResponse(**summary.model_dump(), tz=validated_tz)
+
+
+@router.get("/api/v1/energy/temperature-profile", response_model=EnergyTemperatureProfileResponse)
+def get_energy_temperature_profile(
+    request: Request,
+    preset: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    model: Literal["vi", "direct"] | None = None,
+    tz: str | None = None,
+) -> EnergyTemperatureProfileResponse:
+    """Return clean active-heating power buckets and 1d energy signature vs. clean B3."""
+    repo, _reg_map, api_cfg, now_fn = _get_state(request)
+    start_utc, end_utc, validated_tz = _resolve_window(
+        preset=preset,
+        start=start,
+        end=end,
+        tz=tz,
+        default_preset="24h",
+        allowed_presets=None,
+        api_cfg=api_cfg,
+        now_utc=now_fn(),
+    )
+    profile = repo.query_energy_temperature_profile(
+        start_utc,
+        end_utc,
+        model=model,
+        tz=validated_tz,
+    )
+    return EnergyTemperatureProfileResponse(**profile.model_dump())
 
 
 @router.get("/api/v1/fouling", response_model=FoulingResponse)
