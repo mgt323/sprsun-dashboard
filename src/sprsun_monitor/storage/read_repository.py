@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import psycopg
 import psycopg_pool
 
 from sprsun_monitor.config import validate_iana_timezone
+from sprsun_monitor.energy.cop import evaluate_bucket_cop
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
 from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
@@ -24,20 +25,25 @@ from sprsun_monitor.storage.models import (
     EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
+    LiveSnapshotData,
     PollDiagnosticRow,
     RelayBitStats,
     StorageTimeoutError,
     StorageUnavailableError,
     TelemetryBucketRow,
     TelemetryFastRow,
+    WeatherHourlyRow,
+    WeatherQueryResult,
 )
 from sprsun_monitor.storage.repository import (
     _BASIS_AND_COUNT_COLUMNS,
     _BUCKET_INTERVALS,
     _basis_from_row,
     _bucket_end_utc,
+    _discharge_superheat_sql_expr,
     _ensure_utc,
     _fetch_active_calibration,
+    _is_defrost_sql_expr,
     _opt_float,
     _query_energy_on_conn,
 )
@@ -83,6 +89,17 @@ _FC02_MASK178_BIT_COLS = ",\n    ".join(
 )
 
 
+_WEATHER_SELECT_COLUMNS = """
+    ts,
+    temperature_2m, relative_humidity_2m, dew_point_2m,
+    cloud_cover, wind_speed_10m, precipitation, weather_code,
+    shortwave_radiation, direct_radiation, diffuse_radiation,
+    surface_pressure, model, fetched_at
+"""
+
+_MIN_WEATHER_HOURS_PER_DAY = 18
+
+
 def _opt_int(val: Any) -> int | None:
     return int(val) if val is not None else None
 
@@ -91,26 +108,42 @@ def _opt_bool(val: Any) -> bool | None:
     return bool(val) if val is not None else None
 
 
-def _is_defrost_sql_expr(d03_bit: int) -> str:
-    """Return shared SQL defrost predicate matching `resolve_fan_rpm()` NULL fallback."""
-    return f"""(
-        (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
-        OR (
-            comp_act_speed_rps > 0
-            AND (
-                CASE
-                    WHEN dc_fan2_feedback_rpm IS NOT NULL
-                      OR dc_fan1_feedback_rpm IS NOT NULL
-                    THEN COALESCE(
-                        NULLIF(dc_fan2_feedback_rpm, 0),
-                        dc_fan1_feedback_rpm,
-                        0
-                    )
-                    ELSE COALESCE(fan_output_pct, 0)
-                END
-            ) = 0
-        )
-    )"""
+def _weather_row_from_db(row: Sequence[Any]) -> WeatherHourlyRow:
+    return WeatherHourlyRow(
+        ts=_ensure_utc(row[0]),
+        temperature_2m=_opt_float(row[1]),
+        relative_humidity_2m=_opt_float(row[2]),
+        dew_point_2m=_opt_float(row[3]),
+        cloud_cover=_opt_float(row[4]),
+        wind_speed_10m=_opt_float(row[5]),
+        precipitation=_opt_float(row[6]),
+        weather_code=_opt_int(row[7]),
+        shortwave_radiation=_opt_float(row[8]),
+        direct_radiation=_opt_float(row[9]),
+        diffuse_radiation=_opt_float(row[10]),
+        surface_pressure=_opt_float(row[11]),
+        model=str(row[12]),
+        fetched_at=_ensure_utc(row[13]) if row[13] is not None else None,
+    )
+
+
+def _fetch_current_weather_on_conn(conn: Any, now_utc: datetime) -> WeatherHourlyRow | None:
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_WEATHER_SELECT_COLUMNS}
+                FROM weather_hourly
+                WHERE ts <= %s
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (_ensure_utc(now_utc),),
+            )
+            row = cur.fetchone()
+        return _weather_row_from_db(row) if row is not None else None
+    except psycopg.errors.UndefinedTable:
+        return None
 
 
 def _telemetry_row_from_db(row: Sequence[Any]) -> TelemetryFastRow:
@@ -439,6 +472,124 @@ class ReadOnlyStorageRepository:
 
         return self._run_db(_op)
 
+    def fetch_current_weather(self, now_utc: datetime) -> WeatherHourlyRow | None:
+        """Return the nearest hourly weather row with `ts <= now_utc`, or None if missing."""
+        return self._run_db(lambda conn: _fetch_current_weather_on_conn(conn, now_utc))
+
+    def query_weather(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        now_utc: datetime,
+        include_forecast: bool = True,
+        forecast_hours: int = 48,
+    ) -> WeatherQueryResult:
+        """Fetch current, history, and optional forecast weather rows on one pool checkout."""
+        if not (1 <= forecast_hours <= 168):
+            raise ValueError(f"forecast_hours must be within 1..168, got {forecast_hours}")
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+        now_u = _ensure_utc(now_utc)
+        history_end = min(end_utc, now_u)
+        forecast_end = now_u + timedelta(hours=forecast_hours)
+
+        def _op(conn: Any) -> WeatherQueryResult:
+            try:
+                current = _fetch_current_weather_on_conn(conn, now_u)
+                history: list[WeatherHourlyRow] = []
+                forecast: list[WeatherHourlyRow] = []
+                with conn.cursor() as cur:
+                    if start_utc <= history_end:
+                        cur.execute(
+                            f"""
+                            SELECT {_WEATHER_SELECT_COLUMNS}
+                            FROM weather_hourly
+                            WHERE ts >= %s AND ts < %s AND ts <= %s
+                            ORDER BY ts ASC
+                            """,
+                            (start_utc, end_utc, now_u),
+                        )
+                        history = [_weather_row_from_db(r) for r in cur.fetchall()]
+                    if include_forecast:
+                        cur.execute(
+                            f"""
+                            SELECT {_WEATHER_SELECT_COLUMNS}
+                            FROM weather_hourly
+                            WHERE ts > %s AND ts <= %s
+                            ORDER BY ts ASC
+                            """,
+                            (now_u, forecast_end),
+                        )
+                        forecast = [_weather_row_from_db(r) for r in cur.fetchall()]
+                return WeatherQueryResult(current=current, history=history, forecast=forecast)
+            except psycopg.errors.UndefinedTable:
+                return WeatherQueryResult()
+
+        return self._run_db(_op)
+
+    def fetch_live_snapshot(self, now_utc: datetime) -> LiveSnapshotData:
+        """Fetch all `/api/v1/live` inputs on a single consolidated pool checkout."""
+        now_u = _ensure_utc(now_utc)
+
+        def _op(conn: Any) -> LiveSnapshotData:
+            cal = _fetch_active_calibration(conn)
+            latest_telemetry: TelemetryFastRow | None = None
+            dhw_samples: list[tuple[datetime, float | None, bool]] = []
+            latest_diag: PollDiagnosticRow | None = None
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {_TELEMETRY_SELECT_COLUMNS}
+                    FROM telemetry_fast
+                    ORDER BY ts DESC
+                    LIMIT 1
+                    """
+                )
+                t_row = cur.fetchone()
+                if t_row is not None:
+                    latest_telemetry = _telemetry_row_from_db(t_row)
+                    start_dhw = latest_telemetry.ts - timedelta(minutes=60)
+                    cur.execute(
+                        """
+                        SELECT ts, hot_water_temp_c, gap_capped
+                        FROM telemetry_fast
+                        WHERE ts >= %s AND ts <= %s
+                        ORDER BY ts ASC
+                        """,
+                        (start_dhw, latest_telemetry.ts),
+                    )
+                    dhw_samples = [
+                        (_ensure_utc(r[0]), _opt_float(r[1]), bool(r[2]))
+                        for r in cur.fetchall()
+                    ]
+                    cur.execute(
+                        """
+                        SELECT
+                            ts, tier, ok, poll_latency_ms, batches_count,
+                            recovered_retries, error_count, errors
+                        FROM poll_diagnostics
+                        WHERE tier = 'fast'
+                        ORDER BY ts DESC
+                        LIMIT 1
+                        """
+                    )
+                    d_row = cur.fetchone()
+                    if d_row is not None:
+                        latest_diag = _diagnostic_row_from_db(d_row)
+
+            current_weather = _fetch_current_weather_on_conn(conn, now_u)
+            return LiveSnapshotData(
+                calibration=cal,
+                latest_telemetry=latest_telemetry,
+                dhw_trend_samples=dhw_samples,
+                latest_diagnostic=latest_diag,
+                current_weather=current_weather,
+            )
+
+        return self._run_db(_op)
+
     def query_energy(
         self,
         start: datetime,
@@ -447,6 +598,8 @@ class ReadOnlyStorageRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
+        flow_lpm: float = 16.5,
+        glycol_heat_cap_wh_per_l_k: float = 1.07,
     ) -> EnergySummary:
         """Query energy summary executing calibration + energy SQL on a single pool checkout."""
         if tz is not None:
@@ -461,6 +614,8 @@ class ReadOnlyStorageRepository:
                 bucket=bucket,
                 model=model,
                 tz=tz,
+                flow_lpm=flow_lpm,
+                glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
             )
         )
 
@@ -597,6 +752,9 @@ class ReadOnlyStorageRepository:
         *,
         model: Literal["vi", "direct"] | None = None,
         tz: str,
+        flow_lpm: float = 16.5,
+        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        now_utc: datetime | None = None,
     ) -> EnergyTemperatureProfile:
         """Query clean active-heating power buckets and 1d energy signature in one checkout."""
         validated_tz = validate_iana_timezone(tz)
@@ -605,6 +763,7 @@ class ReadOnlyStorageRepository:
 
         start_utc = _ensure_utc(start)
         end_utc = _ensure_utc(end)
+        effective_now_utc = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
         span = end_utc - start_utc
         if span <= timedelta(days=7):
             bucket_size: Literal["15m", "1h"] = "15m"
@@ -624,6 +783,7 @@ class ReadOnlyStorageRepository:
 
         d03_bit = FC02_D03_DEFROST_BIT
         is_defrost_sql = _is_defrost_sql_expr(d03_bit)
+        superheat_sql = _discharge_superheat_sql_expr()
 
         active_sql = f"""
             WITH windowed AS (
@@ -677,7 +837,16 @@ class ReadOnlyStorageRepository:
             WITH base AS (
                 SELECT
                     ts,
+                    inlet_temp_c,
+                    outlet_temp_c,
                     outdoor_temp_c,
+                    hot_water_temp_c,
+                    discharge_gas_temp_c,
+                    evaporation_temp_c,
+                    comp_act_speed_rps,
+                    motor_voltage_v,
+                    pump_output_pct,
+                    {superheat_sql} AS discharge_superheat_k,
                     interval_s,
                     gap_capped,
                     valid_hours,
@@ -698,7 +867,16 @@ class ReadOnlyStorageRepository:
             tagged AS (
                 SELECT
                     ts,
+                    inlet_temp_c,
+                    outlet_temp_c,
                     outdoor_temp_c,
+                    hot_water_temp_c,
+                    discharge_gas_temp_c,
+                    evaporation_temp_c,
+                    comp_act_speed_rps,
+                    motor_voltage_v,
+                    pump_output_pct,
+                    discharge_superheat_k,
                     interval_s,
                     gap_capped,
                     valid_hours,
@@ -738,7 +916,49 @@ class ReadOnlyStorageRepository:
                 COALESCE(
                     SUM(COALESCE(interval_s, 0.0)) FILTER (WHERE is_defrost AND NOT gap_capped),
                     0.0
-                ) / 60.0 AS defrost_minutes
+                ) / 60.0 AS defrost_minutes,
+                COALESCE(
+                    SUM((outlet_temp_c - inlet_temp_c) * valid_hours) FILTER (
+                        WHERE NOT gap_capped
+                          AND comp_act_speed_rps > 0
+                          AND pump_output_pct > 0
+                          AND outlet_temp_c IS NOT NULL
+                          AND inlet_temp_c IS NOT NULL
+                    ),
+                    0.0
+                ) AS net_delta_t_hours,
+                COALESCE(
+                    SUM((outlet_temp_c - inlet_temp_c) * valid_hours) FILTER (
+                        WHERE NOT gap_capped
+                          AND comp_act_speed_rps > 0
+                          AND motor_voltage_v > 0
+                          AND pump_output_pct > 0
+                          AND NOT is_defrost
+                          AND outlet_temp_c IS NOT NULL
+                          AND inlet_temp_c IS NOT NULL
+                          AND outlet_temp_c > inlet_temp_c
+                          AND (hot_water_temp_c IS NULL OR outlet_temp_c >= hot_water_temp_c - 0.5)
+                    ),
+                    0.0
+                ) AS heating_only_delta_t_hours,
+                AVG(
+                    ((discharge_gas_temp_c - discharge_superheat_k) + 273.15)
+                    / NULLIF(
+                        (discharge_gas_temp_c - discharge_superheat_k) - evaporation_temp_c,
+                        0.0
+                    )
+                ) FILTER (
+                    WHERE comp_act_speed_rps > 0
+                      AND motor_voltage_v > 0
+                      AND NOT is_defrost
+                      AND (last_defrost_ts IS NULL OR ts > last_defrost_ts + INTERVAL '3 minutes')
+                      AND discharge_gas_temp_c IS NOT NULL
+                      AND evaporation_temp_c IS NOT NULL
+                      AND discharge_superheat_k BETWEEN 0.0 AND 80.0
+                      AND (
+                          (discharge_gas_temp_c - discharge_superheat_k) - evaporation_temp_c
+                      ) >= 5.0
+                ) AS avg_cop_carnot
             FROM tagged
             WHERE ts >= %s AND ts < %s
             GROUP BY 1
@@ -774,6 +994,40 @@ class ReadOnlyStorageRepository:
                     ),
                 )
                 daily_rows = list(cur.fetchall())
+
+            weather_by_day: dict[datetime, tuple[int, float | None, float | None, float | None]] = (
+                {}
+            )
+            if daily_rows:
+                min_day_start_utc = min(_ensure_utc(r[0]) for r in daily_rows)
+                weather_end_utc = min(daily_end_utc, effective_now_utc)
+                if min_day_start_utc < weather_end_utc:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                """
+                                SELECT
+                                    time_bucket('1 day', ts, %s) AS day_start,
+                                    COUNT(temperature_2m),
+                                    AVG(temperature_2m),
+                                    AVG(relative_humidity_2m),
+                                    AVG(shortwave_radiation)
+                                FROM weather_hourly
+                                WHERE ts >= %s AND ts < %s
+                                GROUP BY 1
+                                """,
+                                (validated_tz, min_day_start_utc, weather_end_utc),
+                            )
+                            for w_row in cur.fetchall():
+                                w_day = _ensure_utc(w_row[0])
+                                weather_by_day[w_day] = (
+                                    int(w_row[1] or 0),
+                                    _opt_float(w_row[2]),
+                                    _opt_float(w_row[3]),
+                                    _opt_float(w_row[4]),
+                                )
+                    except psycopg.errors.UndefinedTable:
+                        weather_by_day = {}
 
             active_points: list[ActivePowerBucketPoint] = []
             for row in active_rows:
@@ -820,6 +1074,30 @@ class ReadOnlyStorageRepository:
                 )
                 comp_kwh = energy.comp_kwh_vi if selected_model == "vi" else energy.comp_kwh_direct
                 clean_b3 = _opt_float(row[14])
+
+                cop_metrics = evaluate_bucket_cop(
+                    valid_hours=basis.valid_hours,
+                    net_delta_t_hours=float(row[17] or 0.0),
+                    heating_only_delta_t_hours=float(row[18] or 0.0),
+                    total_elec_kwh=total_kwh,
+                    avg_cop_carnot=_opt_float(row[19]),
+                    flow_lpm=flow_lpm,
+                    glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+                )
+
+                weather_entry = weather_by_day.get(day_start)
+                if weather_entry is not None and weather_entry[0] >= _MIN_WEATHER_HOURS_PER_DAY:
+                    _, w_temp, w_rh, w_solar = weather_entry
+                    weather_temp_c = round(w_temp, 2) if w_temp is not None else None
+                    weather_rh_pct = round(w_rh, 1) if w_rh is not None else None
+                    weather_solar_wm2 = round(w_solar, 1) if w_solar is not None else None
+                    outdoor_temp_source: Literal["open_meteo", "b3_clean"] = "open_meteo"
+                else:
+                    weather_temp_c = None
+                    weather_rh_pct = None
+                    weather_solar_wm2 = None
+                    outdoor_temp_source = "b3_clean"
+
                 daily_points.append(
                     DailySignaturePoint(
                         day_start=day_start,
@@ -831,6 +1109,14 @@ class ReadOnlyStorageRepository:
                         comp_run_hours=round(basis.compressor_run_hours, 2),
                         defrost_count=int(row[15] or 0),
                         defrost_minutes=round(float(row[16] or 0.0), 1),
+                        weather_temp_c=weather_temp_c,
+                        weather_rh_pct=weather_rh_pct,
+                        weather_solar_wm2=weather_solar_wm2,
+                        outdoor_temp_source=outdoor_temp_source,
+                        est_thermal_kwh_net=cop_metrics.est_thermal_kwh_net,
+                        est_thermal_kwh_heating_only=cop_metrics.est_thermal_kwh_heating_only,
+                        est_scop=cop_metrics.est_scop,
+                        avg_cop_carnot=cop_metrics.avg_cop_carnot,
                     )
                 )
 

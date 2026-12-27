@@ -12,6 +12,7 @@ from sprsun_monitor.storage.models import (
     DiagnosticsTierSummary,
     FoulingBandStat,
     FoulingDayRow,
+    LiveSnapshotData,
     MigrationRecord,
     PollDiagnosticRow,
     RelayBitStats,
@@ -19,6 +20,8 @@ from sprsun_monitor.storage.models import (
     StorageUnavailableError,
     TelemetryBucketRow,
     TelemetryFastRow,
+    WeatherHourlyRow,
+    WeatherQueryResult,
 )
 from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
 from sprsun_monitor.storage.repository import StorageRepository
@@ -31,6 +34,7 @@ __all__ = [
     "DiagnosticsTierSummary",
     "FoulingBandStat",
     "FoulingDayRow",
+    "LiveSnapshotData",
     "MigrationChecksumError",
     "MigrationRecord",
     "MigrationRunner",
@@ -42,6 +46,8 @@ __all__ = [
     "StorageUnavailableError",
     "TelemetryBucketRow",
     "TelemetryFastRow",
+    "WeatherHourlyRow",
+    "WeatherQueryResult",
     "VERIFIED_BOOL_FIELDS",
     "VERIFIED_FLOAT_FIELDS",
     "VERIFIED_INT_FIELDS",

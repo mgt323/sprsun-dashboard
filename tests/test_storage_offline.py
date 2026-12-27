@@ -11,7 +11,11 @@ import psycopg_pool
 import pytest
 
 from sprsun_monitor.storage.migrator import MigrationChecksumError, MigrationRunner
-from sprsun_monitor.storage.models import StorageTimeoutError, StorageUnavailableError
+from sprsun_monitor.storage.models import (
+    StorageTimeoutError,
+    StorageUnavailableError,
+    WeatherHourlyRow,
+)
 from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
 from sprsun_monitor.storage.repository import StorageRepository
 
@@ -63,7 +67,11 @@ class StubConnection:
 def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
     runner = MigrationRunner()
     discovered = runner.discover()
-    assert [m.version for m in discovered] == ["001_initial_schema.sql"]
+    assert [m.version for m in discovered] == [
+        "001_initial_schema.sql",
+        "002_weather_hourly.sql",
+    ]
+    assert all(len(m.checksum) == 64 for m in discovered)
 
     applied_rows: dict[str, tuple[str, datetime]] = {}
     t_now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=UTC)
@@ -85,18 +93,18 @@ def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
 
     # Before migrate: pending
     st_before = runner.status(conn)
-    assert len(st_before) == 1
-    assert st_before[0].applied is False
+    assert len(st_before) == 2
+    assert all(s.applied is False for s in st_before)
 
-    # First migrate applies 001
+    # First migrate applies 001 and 002
     applied = runner.migrate(conn)
-    assert applied == ["001_initial_schema.sql"]
+    assert applied == ["001_initial_schema.sql", "002_weather_hourly.sql"]
     assert any("pg_advisory_xact_lock" in sql for sql, _ in conn.executed)
 
     # Second migrate is idempotent
     assert runner.migrate(conn) == []
     st_after = runner.status(conn)
-    assert st_after[0].applied is True
+    assert all(s.applied is True for s in st_after)
 
     # Tampered checksum raises MigrationChecksumError
     applied_rows["001_initial_schema.sql"] = ("deadbeef", t_now)
@@ -163,24 +171,27 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
         if "FROM power_calibration" in sql:
             return [cal_row]
         if "time_bucket" in sql:
-            # Bucket 1: 9 samples, avg_inlet=30.0; Bucket 2: 1 sample, avg_inlet=40.0
-            # Weighted average must be (9*30 + 1*40)/10 = 31.0 (NOT unweighted 35.0)
+            # Bucket 1: 9 samples, avg_inlet=30.0, carnot=7.0 (n=9)
+            # Bucket 2: 1 sample, avg_inlet=40.0, carnot=9.0 (n=1)
+            # Weighted average must be (9*30 + 1*40)/10 = 31.0 and carnot = (9*7 + 1*9)/10 = 7.2
             return [
                 (
                     start,
                     1.0, 0.5, 0.7, 0.7, 0.5, 0.25, 1.0, 1.0, 0.0, 0.0, 0.0,
                     9, 0,
                     30.0, 35.0, 0.0, 45.0, 40.0, 80.0,
+                    4.0, 5.0, 7.0, 9,
                 ),
                 (
                     start + timedelta(hours=1),
                     0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0,
                     1, 1,
                     40.0, 45.0, 2.0, 46.0, 0.0, 100.0,
+                    0.0, 0.0, 9.0, 1,
                 ),
             ]
         # Empty raw range returns coalesced zeros
-        return [(0.0,) * 11 + (0, 0, None, None, None, None, None, None)]
+        return [(0.0,) * 11 + (0, 0, None, None, None, None, None, None, 0.0, 0.0, None, 0)]
 
     repo = StorageRepository(
         "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(handler)
@@ -190,6 +201,9 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
     assert raw.sample_count == 0
     assert raw.totals.total_kwh_vi == 0.0
     assert raw.coverage_pct == 0.0
+    assert raw.est_thermal_kwh_net is None
+    assert raw.est_scop is None
+    assert raw.avg_cop_carnot is None
 
     bucketed = repo.query_energy(start, end, bucket="1h", model="direct")
     assert bucketed.model == "direct"
@@ -197,6 +211,10 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
     assert bucketed.sample_count == 10
     assert bucketed.gap_capped_count == 1
     assert bucketed.avg_inlet_temp_c == pytest.approx(31.0)
+    assert bucketed.avg_cop_carnot == pytest.approx(7.2)
+    assert bucketed.est_thermal_kwh_net == pytest.approx(round(1.0593 * 4.0, 3))
+    assert bucketed.est_thermal_kwh_heating_only == pytest.approx(round(1.0593 * 5.0, 3))
+    assert bucketed.est_scop is not None
     assert any("time_bucket" in sql for sql in executed_sql)
     assert bucketed.totals.total_kwh_direct == pytest.approx(
         sum(b.energy.total_kwh_direct for b in bucketed.buckets)
@@ -229,6 +247,7 @@ def test_storage_timeout_inherits_unavailable_and_dst_daily_buckets() -> None:
                 23.0, 10.0, 10.0, 10.0, 10.0, 5.0, 23.0, 23.0, 0.0, 0.0, 0.0,
                 3312, 0,
                 30.0, 35.0, 5.0, 42.0, 45.0, 100.0,
+                100.0, 110.0, 7.1, 2000,
             )
         ]
 
@@ -258,6 +277,7 @@ def test_storage_timeout_inherits_unavailable_and_dst_daily_buckets() -> None:
                 25.0, 12.0, 12.0, 12.0, 12.0, 6.0, 25.0, 25.0, 0.0, 0.0, 0.0,
                 3600, 0,
                 30.0, 35.0, 4.0, 42.0, 45.0, 100.0,
+                105.0, 115.0, 6.8, 2200,
             )
         ]
 
@@ -346,7 +366,7 @@ def test_readonly_repository_pool_errors_and_single_checkout_energy() -> None:
         if "FROM power_calibration" in sql:
             assert "ORDER BY is_active DESC, id DESC" in sql
             return [cal_row]
-        return [(0.0,) * 11 + (0, 0, None, None, None, None, None, None)]
+        return [(0.0,) * 11 + (0, 0, None, None, None, None, None, None, 0.0, 0.0, None, 0)]
 
     pool = StubPool(energy_handler)
     repo = ReadOnlyStorageRepository(pool)
@@ -490,11 +510,21 @@ def test_readonly_repository_query_energy_temperature_profile() -> None:
         24.0, 12.0, 15.0, 16.0, 12.0, 4.0, 24.0, 24.0, 0.0, 12.0, 0.0,
         3456, 0,
         3.1, 2, 14.5,
+        55.0, 60.0, 7.25,
+    )
+    weather_day_row = (
+        datetime(2026, 12, 26, 23, 0, 0, tzinfo=UTC),
+        22,  # >= 18 hours -> open_meteo
+        2.85,
+        88.4,
+        42.6,
     )
 
     def handler(sql: str, _params: Any) -> list[Any]:
         if "FROM power_calibration" in sql:
             return [cal_row]
+        if "FROM weather_hourly" in sql:
+            return [weather_day_row]
         if "HAVING COUNT(*)" in sql:
             return [active_row]
         return [daily_row]
@@ -502,9 +532,9 @@ def test_readonly_repository_query_energy_temperature_profile() -> None:
     pool = StubPool(handler)
     repo = ReadOnlyStorageRepository(pool)
     profile = repo.query_energy_temperature_profile(
-        t_start_24h, t_end, model="direct", tz="Europe/Warsaw"
+        t_start_24h, t_end, model="direct", tz="Europe/Warsaw", now_utc=t_end
     )
-    # Single pool checkout for calibration + both queries
+    # Single pool checkout for calibration + both telemetry queries + weather join
     assert pool.checkouts == 1
     assert profile.bucket_size == "15m"
     assert profile.model == "direct"
@@ -522,6 +552,50 @@ def test_readonly_repository_query_energy_temperature_profile() -> None:
     assert day.clean_outdoor_temp_c == pytest.approx(3.1)
     assert day.defrost_count == 2
     assert day.defrost_minutes == pytest.approx(14.5)
+    assert day.outdoor_temp_source == "open_meteo"
+    assert day.weather_temp_c == pytest.approx(2.85)
+    assert day.weather_rh_pct == pytest.approx(88.4)
+    assert day.weather_solar_wm2 == pytest.approx(42.6)
+    assert day.est_thermal_kwh_net == pytest.approx(round(1.0593 * 55.0, 3))
+    assert day.est_thermal_kwh_heating_only == pytest.approx(round(1.0593 * 60.0, 3))
+    assert day.est_scop is not None
+    assert day.avg_cop_carnot == pytest.approx(7.25)
+
+    # < 18 weather hours falls back to b3_clean
+    def sparse_weather_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        if "FROM weather_hourly" in sql:
+            return [(datetime(2026, 12, 26, 23, 0, 0, tzinfo=UTC), 12, 2.8, 88.0, 40.0)]
+        if "HAVING COUNT(*)" in sql:
+            return [active_row]
+        return [daily_row]
+
+    sparse_profile = ReadOnlyStorageRepository(
+        StubPool(sparse_weather_handler)
+    ).query_energy_temperature_profile(
+        t_start_24h, t_end, model="vi", tz="Europe/Warsaw", now_utc=t_end
+    )
+    assert sparse_profile.daily_signature[0].outdoor_temp_source == "b3_clean"
+    assert sparse_profile.daily_signature[0].weather_temp_c is None
+
+    # UndefinedTable on weather_hourly degrades gracefully without raising
+    def missing_weather_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        if "FROM weather_hourly" in sql:
+            raise psycopg.errors.UndefinedTable('relation "weather_hourly" does not exist')
+        if "HAVING COUNT(*)" in sql:
+            return [active_row]
+        return [daily_row]
+
+    missing_profile = ReadOnlyStorageRepository(
+        StubPool(missing_weather_handler)
+    ).query_energy_temperature_profile(
+        t_start_24h, t_end, model="vi", tz="Europe/Warsaw", now_utc=t_end
+    )
+    assert missing_profile.daily_signature[0].outdoor_temp_source == "b3_clean"
+    assert missing_profile.daily_signature[0].weather_temp_c is None
 
     active_sql, active_params = pool.executed[1]
     assert "last_defrost_ts" in active_sql
@@ -540,8 +614,105 @@ def test_readonly_repository_query_energy_temperature_profile() -> None:
     # > 7d selects 1h (min_samples=10); > 400d caps daily_start at end - 400d
     pool_long = StubPool(handler)
     long_profile = ReadOnlyStorageRepository(pool_long).query_energy_temperature_profile(
-        t_end - timedelta(days=450), t_end, model="vi", tz="Europe/Warsaw"
+        t_end - timedelta(days=450), t_end, model="vi", tz="Europe/Warsaw", now_utc=t_end
     )
     assert long_profile.bucket_size == "1h"
     assert long_profile.daily_start == t_end - timedelta(days=400)
     assert pool_long.executed[1][1][-1] == 10
+
+
+def test_weather_upsert_queries_live_snapshot_and_undefined_table_fallback() -> None:
+    t_now = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
+    exec_log: list[tuple[str, Any]] = []
+
+    def upsert_handler(sql: str, params: Any) -> list[Any]:
+        exec_log.append((sql, params))
+        return []
+
+    repo = StorageRepository(
+        "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(upsert_handler)
+    )
+    upserted = repo.upsert_weather_hourly(
+        [
+            WeatherHourlyRow(
+                ts=t_now,
+                temperature_2m=2.1,
+                relative_humidity_2m=89.0,
+                dew_point_2m=0.5,
+                model="icon_seamless",
+                fetched_at=t_now,
+            ),
+            # All-null row must be skipped
+            WeatherHourlyRow(ts=t_now + timedelta(hours=1), model="icon_seamless"),
+        ]
+    )
+    assert upserted == 1
+    assert len(exec_log) == 1
+    assert "ON CONFLICT (ts) DO UPDATE" in exec_log[0][0]
+
+    w_row = (
+        t_now,
+        2.1, 89.0, 0.5, 80.0, 12.0, 0.0, 3, 45.0, 10.0, 35.0, 1018.0,
+        "icon_seamless", t_now,
+    )
+    w_future = (
+        t_now + timedelta(hours=1),
+        1.8, 91.0, 0.4, 85.0, 10.0, 0.2, 61, 20.0, 5.0, 15.0, 1017.0,
+        "icon_seamless", t_now,
+    )
+
+    def weather_handler(sql: str, _params: Any) -> list[Any]:
+        if "LIMIT 1" in sql:
+            return [w_row]
+        if "ts > %s" in sql:
+            return [w_future]
+        return [w_row]
+
+    w_pool = StubPool(weather_handler)
+    ro = ReadOnlyStorageRepository(w_pool)
+    res = ro.query_weather(
+        t_now - timedelta(hours=6),
+        t_now + timedelta(hours=6),
+        now_utc=t_now,
+        include_forecast=True,
+        forecast_hours=48,
+    )
+    assert w_pool.checkouts == 1
+    assert res.current is not None and res.current.temperature_2m == pytest.approx(2.1)
+    assert len(res.history) == 1
+    assert len(res.forecast) == 1 and res.forecast[0].ts == t_now + timedelta(hours=1)
+
+    with pytest.raises(ValueError, match="forecast_hours"):
+        ro.query_weather(t_now - timedelta(hours=1), t_now, now_utc=t_now, forecast_hours=200)
+
+    # Missing weather_hourly returns None / empty WeatherQueryResult without raising
+    def missing_weather(_sql: str, _params: Any) -> list[Any]:
+        raise psycopg.errors.UndefinedTable('relation "weather_hourly" does not exist')
+
+    ro_missing = ReadOnlyStorageRepository(StubPool(missing_weather))
+    assert ro_missing.fetch_current_weather(t_now) is None
+    empty_res = ro_missing.query_weather(
+        t_now - timedelta(hours=6), t_now, now_utc=t_now, include_forecast=True
+    )
+    assert empty_res.current is None
+    assert empty_res.history == []
+    assert empty_res.forecast == []
+
+    # fetch_live_snapshot runs on a single pool checkout and tolerates missing weather_hourly
+    cal_row = (
+        "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+        "vi", t_now, "speed 3",
+    )
+
+    def live_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
+        if "FROM weather_hourly" in sql:
+            raise psycopg.errors.UndefinedTable("missing")
+        return []
+
+    live_pool = StubPool(live_handler)
+    snap = ReadOnlyStorageRepository(live_pool).fetch_live_snapshot(t_now)
+    assert live_pool.checkouts == 1
+    assert snap.latest_telemetry is None
+    assert snap.current_weather is None

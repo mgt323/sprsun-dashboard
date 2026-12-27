@@ -12,6 +12,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from sprsun_monitor.config import validate_iana_timezone
+from sprsun_monitor.energy.cop import evaluate_bucket_cop
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import (
     BasisIntegrals,
@@ -20,6 +21,7 @@ from sprsun_monitor.energy.models import (
     PowerCalibration,
     PowerSample,
 )
+from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.migrator import MigrationRunner
 from sprsun_monitor.storage.models import (
     ConfigSnapshotRow,
@@ -28,6 +30,7 @@ from sprsun_monitor.storage.models import (
     StorageTimeoutError,
     StorageUnavailableError,
     TelemetryFastRow,
+    WeatherHourlyRow,
 )
 
 _BUCKET_INTERVALS: dict[str, tuple[str, timedelta]] = {
@@ -132,6 +135,131 @@ _BASIS_AGG_COLUMNS = f"""
     AVG(comp_act_speed_rps),
     AVG(poll_latency_ms)
 """
+
+
+def _is_defrost_sql_expr(d03_bit: int) -> str:
+    """Return shared SQL defrost predicate matching `resolve_fan_rpm()` NULL fallback."""
+    return f"""(
+        (COALESCE(raw_fc02_0_14_mask, 0) & (1 << {d03_bit})) <> 0
+        OR (
+            comp_act_speed_rps > 0
+            AND (
+                CASE
+                    WHEN dc_fan2_feedback_rpm IS NOT NULL
+                      OR dc_fan1_feedback_rpm IS NOT NULL
+                    THEN COALESCE(
+                        NULLIF(dc_fan2_feedback_rpm, 0),
+                        dc_fan1_feedback_rpm,
+                        0
+                    )
+                    ELSE COALESCE(fan_output_pct, 0)
+                END
+            ) = 0
+        )
+    )"""
+
+
+def _discharge_superheat_sql_expr() -> str:
+    """Extract numeric discharge superheat (K) from candidates JSONB safely."""
+    return """(
+        CASE
+            WHEN jsonb_typeof(candidates->'discharge_superheat') = 'number'
+                THEN (candidates->>'discharge_superheat')::double precision
+            WHEN jsonb_typeof(candidates->'drive_temp_candidate') = 'number'
+                THEN (candidates->>'drive_temp_candidate')::double precision
+        END
+    )"""
+
+
+_IS_DEFROST_SQL = _is_defrost_sql_expr(FC02_D03_DEFROST_BIT)
+_DISCHARGE_SUPERHEAT_SQL = _discharge_superheat_sql_expr()
+_CONDENSING_TEMP_SQL = f"(discharge_gas_temp_c - {_DISCHARGE_SUPERHEAT_SQL})"
+_CARNOT_VALID_FILTER_SQL = (
+    f"comp_act_speed_rps > 0 AND motor_voltage_v > 0 AND NOT {_IS_DEFROST_SQL} "
+    f"AND discharge_gas_temp_c IS NOT NULL AND evaporation_temp_c IS NOT NULL "
+    f"AND {_DISCHARGE_SUPERHEAT_SQL} BETWEEN 0.0 AND 80.0 "
+    f"AND ({_CONDENSING_TEMP_SQL} - evaporation_temp_c) >= 5.0"
+)
+
+_ENERGY_THERMAL_CARNOT_COLUMNS = f"""
+    COALESCE(
+        SUM((outlet_temp_c - inlet_temp_c) * valid_hours) FILTER (
+            WHERE NOT gap_capped
+              AND comp_act_speed_rps > 0
+              AND pump_output_pct > 0
+              AND outlet_temp_c IS NOT NULL
+              AND inlet_temp_c IS NOT NULL
+        ),
+        0.0
+    ),
+    COALESCE(
+        SUM((outlet_temp_c - inlet_temp_c) * valid_hours) FILTER (
+            WHERE NOT gap_capped
+              AND comp_act_speed_rps > 0
+              AND motor_voltage_v > 0
+              AND pump_output_pct > 0
+              AND NOT {_IS_DEFROST_SQL}
+              AND outlet_temp_c IS NOT NULL
+              AND inlet_temp_c IS NOT NULL
+              AND outlet_temp_c > inlet_temp_c
+              AND (hot_water_temp_c IS NULL OR outlet_temp_c >= hot_water_temp_c - 0.5)
+        ),
+        0.0
+    ),
+    AVG(
+        ({_CONDENSING_TEMP_SQL} + 273.15)
+        / NULLIF({_CONDENSING_TEMP_SQL} - evaporation_temp_c, 0.0)
+    ) FILTER (WHERE {_CARNOT_VALID_FILTER_SQL}),
+    COUNT(*) FILTER (WHERE {_CARNOT_VALID_FILTER_SQL})
+"""
+
+_UPSERT_WEATHER_SQL = """
+INSERT INTO weather_hourly (
+    ts,
+    temperature_2m, relative_humidity_2m, dew_point_2m,
+    cloud_cover, wind_speed_10m, precipitation, weather_code,
+    shortwave_radiation, direct_radiation, diffuse_radiation,
+    surface_pressure, model, fetched_at
+) VALUES (
+    %s,
+    %s, %s, %s,
+    %s, %s, %s, %s,
+    %s, %s, %s,
+    %s, %s, %s
+) ON CONFLICT (ts) DO UPDATE SET
+    temperature_2m = EXCLUDED.temperature_2m,
+    relative_humidity_2m = EXCLUDED.relative_humidity_2m,
+    dew_point_2m = EXCLUDED.dew_point_2m,
+    cloud_cover = EXCLUDED.cloud_cover,
+    wind_speed_10m = EXCLUDED.wind_speed_10m,
+    precipitation = EXCLUDED.precipitation,
+    weather_code = EXCLUDED.weather_code,
+    shortwave_radiation = EXCLUDED.shortwave_radiation,
+    direct_radiation = EXCLUDED.direct_radiation,
+    diffuse_radiation = EXCLUDED.diffuse_radiation,
+    surface_pressure = EXCLUDED.surface_pressure,
+    model = EXCLUDED.model,
+    fetched_at = EXCLUDED.fetched_at
+"""
+
+
+def _has_any_weather_value(row: WeatherHourlyRow) -> bool:
+    return any(
+        val is not None
+        for val in (
+            row.temperature_2m,
+            row.relative_humidity_2m,
+            row.dew_point_2m,
+            row.cloud_cover,
+            row.wind_speed_10m,
+            row.precipitation,
+            row.weather_code,
+            row.shortwave_radiation,
+            row.direct_radiation,
+            row.diffuse_radiation,
+            row.surface_pressure,
+        )
+    )
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -244,6 +372,8 @@ def _query_energy_on_conn(
     bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
     model: Literal["vi", "direct"] | None = None,
     tz: str | None = None,
+    flow_lpm: float = 16.5,
+    glycol_heat_cap_wh_per_l_k: float = 1.07,
 ) -> EnergySummary:
     """Run calibration lookup and energy aggregation on one checked-out connection."""
     validated_tz = validate_iana_timezone(tz) if tz is not None else None
@@ -259,7 +389,9 @@ def _query_energy_on_conn(
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT {_BASIS_AGG_COLUMNS}
+                SELECT
+                    {_BASIS_AGG_COLUMNS},
+                    {_ENERGY_THERMAL_CARNOT_COLUMNS}
                 FROM telemetry_fast
                 WHERE ts >= %s AND ts < %s
                 """,
@@ -267,6 +399,17 @@ def _query_energy_on_conn(
             )
             row = cur.fetchone()
         basis = _basis_from_row(row, offset=0)
+        totals = evaluate_basis_energy(basis, cal)
+        total_elec_kwh = totals.total_kwh_vi if selected_model == "vi" else totals.total_kwh_direct
+        cop_metrics = evaluate_bucket_cop(
+            valid_hours=basis.valid_hours,
+            net_delta_t_hours=float(row[19] or 0.0),
+            heating_only_delta_t_hours=float(row[20] or 0.0),
+            total_elec_kwh=total_elec_kwh,
+            avg_cop_carnot=_opt_float(row[21]),
+            flow_lpm=flow_lpm,
+            glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+        )
         window_hours = (end_utc - start_utc).total_seconds() / 3600.0
         coverage_pct = (
             0.0 if window_hours <= 0.0 else min(100.0, (basis.valid_hours / window_hours) * 100.0)
@@ -276,7 +419,7 @@ def _query_energy_on_conn(
             end=end_utc,
             model=selected_model,
             bucket="raw",
-            totals=evaluate_basis_energy(basis, cal),
+            totals=totals,
             valid_hours=basis.valid_hours,
             coverage_pct=coverage_pct,
             sample_count=int(row[11] or 0),
@@ -288,6 +431,10 @@ def _query_energy_on_conn(
             avg_hot_water_temp_c=_opt_float(row[16]),
             avg_comp_speed_rps=_opt_float(row[17]),
             avg_poll_latency_ms=_opt_float(row[18]),
+            est_thermal_kwh_net=cop_metrics.est_thermal_kwh_net,
+            est_thermal_kwh_heating_only=cop_metrics.est_thermal_kwh_heating_only,
+            est_scop=cop_metrics.est_scop,
+            avg_cop_carnot=cop_metrics.avg_cop_carnot,
             buckets=[],
         )
 
@@ -298,7 +445,8 @@ def _query_energy_on_conn(
                 f"""
                 SELECT
                     time_bucket(%s::interval, ts, %s) AS bucket_start,
-                    {_BASIS_AGG_COLUMNS}
+                    {_BASIS_AGG_COLUMNS},
+                    {_ENERGY_THERMAL_CARNOT_COLUMNS}
                 FROM telemetry_fast
                 WHERE ts >= %s AND ts < %s
                 GROUP BY 1
@@ -311,7 +459,8 @@ def _query_energy_on_conn(
                 f"""
                 SELECT
                     time_bucket(%s::interval, ts) AS bucket_start,
-                    {_BASIS_AGG_COLUMNS}
+                    {_BASIS_AGG_COLUMNS},
+                    {_ENERGY_THERMAL_CARNOT_COLUMNS}
                 FROM telemetry_fast
                 WHERE ts >= %s AND ts < %s
                 GROUP BY 1
@@ -325,6 +474,9 @@ def _query_energy_on_conn(
     basis_list: list[BasisIntegrals] = []
     total_samples = 0
     total_gap_capped = 0
+    total_net_dt_h = 0.0
+    total_heat_dt_h = 0.0
+    carnot_weighted_pairs: list[tuple[float | None, int]] = []
 
     for row in rows:
         b_start = _ensure_utc(row[0])
@@ -336,6 +488,28 @@ def _query_energy_on_conn(
         total_samples += sample_count
         total_gap_capped += gap_capped_count
 
+        b_energy = evaluate_basis_energy(basis, cal)
+        b_elec_kwh = (
+            b_energy.total_kwh_vi if selected_model == "vi" else b_energy.total_kwh_direct
+        )
+        b_net_dt_h = float(row[20] or 0.0)
+        b_heat_dt_h = float(row[21] or 0.0)
+        b_carnot = _opt_float(row[22])
+        b_carnot_n = int(row[23] or 0)
+        total_net_dt_h += b_net_dt_h
+        total_heat_dt_h += b_heat_dt_h
+        carnot_weighted_pairs.append((b_carnot, b_carnot_n))
+
+        b_cop = evaluate_bucket_cop(
+            valid_hours=basis.valid_hours,
+            net_delta_t_hours=b_net_dt_h,
+            heating_only_delta_t_hours=b_heat_dt_h,
+            total_elec_kwh=b_elec_kwh,
+            avg_cop_carnot=b_carnot,
+            flow_lpm=flow_lpm,
+            glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+        )
+
         clipped_start = max(start_utc, b_start)
         clipped_end = min(end_utc, b_end)
         b_window_h = (clipped_end - clipped_start).total_seconds() / 3600.0
@@ -346,7 +520,7 @@ def _query_energy_on_conn(
             EnergyBucket(
                 bucket_start=b_start,
                 bucket_end=b_end,
-                energy=evaluate_basis_energy(basis, cal),
+                energy=b_energy,
                 valid_hours=basis.valid_hours,
                 coverage_pct=b_cov,
                 sample_count=sample_count,
@@ -358,10 +532,25 @@ def _query_energy_on_conn(
                 avg_hot_water_temp_c=_opt_float(row[17]),
                 avg_comp_speed_rps=_opt_float(row[18]),
                 avg_poll_latency_ms=_opt_float(row[19]),
+                est_thermal_kwh_net=b_cop.est_thermal_kwh_net,
+                est_thermal_kwh_heating_only=b_cop.est_thermal_kwh_heating_only,
+                est_scop=b_cop.est_scop,
+                avg_cop_carnot=b_cop.avg_cop_carnot,
             )
         )
 
     total_basis = _sum_basis(basis_list)
+    totals = evaluate_basis_energy(total_basis, cal)
+    total_elec_kwh = totals.total_kwh_vi if selected_model == "vi" else totals.total_kwh_direct
+    total_cop = evaluate_bucket_cop(
+        valid_hours=total_basis.valid_hours,
+        net_delta_t_hours=total_net_dt_h,
+        heating_only_delta_t_hours=total_heat_dt_h,
+        total_elec_kwh=total_elec_kwh,
+        avg_cop_carnot=_weighted_avg(carnot_weighted_pairs),
+        flow_lpm=flow_lpm,
+        glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+    )
     window_hours = (end_utc - start_utc).total_seconds() / 3600.0
     coverage_pct = (
         0.0
@@ -374,7 +563,7 @@ def _query_energy_on_conn(
         end=end_utc,
         model=selected_model,
         bucket=bucket,
-        totals=evaluate_basis_energy(total_basis, cal),
+        totals=totals,
         valid_hours=total_basis.valid_hours,
         coverage_pct=coverage_pct,
         sample_count=total_samples,
@@ -394,6 +583,10 @@ def _query_energy_on_conn(
         avg_poll_latency_ms=_weighted_avg(
             [(b.avg_poll_latency_ms, b.sample_count) for b in buckets]
         ),
+        est_thermal_kwh_net=total_cop.est_thermal_kwh_net,
+        est_thermal_kwh_heating_only=total_cop.est_thermal_kwh_heating_only,
+        est_scop=total_cop.est_scop,
+        avg_cop_carnot=total_cop.avg_cop_carnot,
         buckets=buckets,
     )
 
@@ -696,6 +889,41 @@ class StorageRepository:
 
         self._run_db(_op)
 
+    def upsert_weather_hourly(self, rows: Sequence[WeatherHourlyRow]) -> int:
+        """Idempotently upsert hourly Open-Meteo rows, skipping entries with all-null values."""
+        valid_rows = [row for row in rows if _has_any_weather_value(row)]
+        if not valid_rows:
+            return 0
+        fallback_fetched_at = datetime.now(UTC)
+
+        def _op(conn: Any) -> int:
+            with conn.transaction(), conn.cursor() as cur:
+                for row in valid_rows:
+                    cur.execute(
+                        _UPSERT_WEATHER_SQL,
+                        (
+                            _ensure_utc(row.ts),
+                            row.temperature_2m,
+                            row.relative_humidity_2m,
+                            row.dew_point_2m,
+                            row.cloud_cover,
+                            row.wind_speed_10m,
+                            row.precipitation,
+                            row.weather_code,
+                            row.shortwave_radiation,
+                            row.direct_radiation,
+                            row.diffuse_radiation,
+                            row.surface_pressure,
+                            row.model,
+                            _ensure_utc(row.fetched_at)
+                            if row.fetched_at is not None
+                            else fallback_fetched_at,
+                        ),
+                    )
+            return len(valid_rows)
+
+        return int(self._run_db(_op))
+
     def get_active_calibration(self) -> PowerCalibration:
         return self._run_db(_fetch_active_calibration)
 
@@ -707,6 +935,8 @@ class StorageRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
+        flow_lpm: float = 16.5,
+        glycol_heat_cap_wh_per_l_k: float = 1.07,
     ) -> EnergySummary:
         if tz is not None:
             validate_iana_timezone(tz)
@@ -720,5 +950,7 @@ class StorageRepository:
                 bucket=bucket,
                 model=model,
                 tz=tz,
+                flow_lpm=flow_lpm,
+                glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
             )
         )
