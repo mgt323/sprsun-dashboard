@@ -6,12 +6,13 @@ Local monitoring and analysis for a **Sprsun Select CGK-025V3L** (3-phase, R32, 
 Read `docs/STATUS.md` at the start of a session for current phase context, physical topology, and open items. Append a concise journal entry to `docs/STATUS.md` when completing major milestones.
 
 ## Hard Safety Constraints
-1. **Strictly Read-Only (Phase 1):**
-   - **Absolute ban** on any Modbus write operations (`write_coil`, `write_coils`, `write_register`, `write_registers`, `mask_write_register`, `readwrite_registers`, or write PDU request classes) anywhere in `src/`.
-   - `ReadOnlyModbusClient` must only expose `FC01`–`FC04` read methods.
-   - `tests/test_readonly_guard.py` enforces this via AST inspection and must pass before every commit.
-2. **Never poll live hardware unprompted:**
-   - Do not send live Modbus queries to the Elfin-EW11 unless explicitly requested by the user. Use `--mock`, `--replay <file.jsonl>`, or unit tests for offline development and verification.
+1. **Quarantined Write Gate (Phase 4b):**
+   - `write_coil` and `write_register` (single-register `FC05`/`FC06`) are permitted **solely** inside `src/sprsun_monitor/modbus/write_gate.py` (`ControlledModbusClient`, gated by default-off `SPRSUN_CONTROL_ENABLED=false`).
+   - `write_coils`, `write_registers`, `mask_write_register`, `readwrite_registers`, and all write PDU request classes remain banned everywhere in `src/`.
+   - `ReadOnlyModbusClient` exposes strictly `FC01`–`FC04` read methods; `api/`, `discovery/`, `weather/`, `storage/`, `registers/`, `energy/`, and `recording/` must never import `write_gate`.
+   - `tests/test_readonly_guard.py` enforces the AST write-symbol & import-isolation guards, and `tests/test_api.py` enforces the exact 4-route non-`GET` OpenAPI allowlist (`POST /api/v1/control/preview`, `POST /api/v1/control/commands`, `POST /api/v1/control/commands/{command_id}/cancel`, `PUT /api/v1/calibration`). Both must pass before every commit.
+2. **Never poll or write to live hardware unprompted:**
+   - Do not send live Modbus queries or writes to the Elfin-EW11 unless explicitly requested by the user. Use `--mock`, `--replay <file.jsonl>`, or unit tests for offline development and verification.
 3. **Carel + Elfin-EW11 Bus Hygiene:**
    - Respect conservative defaults: `timeout_ms = 2500` (Wi-Fi link can exhibit 600–1000 ms latency spikes), `delay_ms = 200` (monotonic inter-request pacing), `retries = 1`, and compact coalesced block reads.
 

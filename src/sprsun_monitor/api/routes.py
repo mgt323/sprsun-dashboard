@@ -320,14 +320,20 @@ def get_health(request: Request) -> HealthResponse | JSONResponse:
 @router.get("/api/v1/metadata", response_model=MetadataResponse)
 def get_metadata(request: Request) -> MetadataResponse:
     """Return register, FC02 bit, fouling band, COP, weather, and display timezone metadata."""
-    _repo, reg_map, api_cfg, _now_fn = _get_state(request)
+    repo, reg_map, api_cfg, _now_fn = _get_state(request)
     fast_interval_s = getattr(request.app.state, "fast_interval_s", 25.0)
     weather_cfg = _get_weather_cfg(request)
+    cal = None
+    try:
+        cal = repo.get_active_calibration()
+    except StorageUnavailableError:
+        cal = None
     return build_metadata_response(
         reg_map,
         api_cfg,
         fast_interval_s=fast_interval_s,
         weather_cfg=weather_cfg,
+        calibration=cal,
     )
 
 
@@ -423,8 +429,8 @@ def get_live(
         candidates=row.candidates,
         total_w=total_w,
         comp_w=comp_w,
-        flow_lpm=api_cfg.estimated_flow_lpm,
-        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
+        flow_lpm=cal.estimated_flow_lpm,
+        glycol_heat_cap_wh_per_l_k=cal.glycol_heat_cap_wh_per_l_k,
     )
 
     fc02_bits_meta = build_fc02_bits_metadata(reg_map)
@@ -823,8 +829,6 @@ def get_energy(
         bucket=resolved_bucket,
         model=model,
         tz=validated_tz,
-        flow_lpm=api_cfg.estimated_flow_lpm,
-        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
     )
     return EnergyResponse(**summary.model_dump(), tz=validated_tz)
 
@@ -856,8 +860,6 @@ def get_energy_temperature_profile(
         end_utc,
         model=model,
         tz=validated_tz,
-        flow_lpm=api_cfg.estimated_flow_lpm,
-        glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
         now_utc=now_utc,
     )
     return EnergyTemperatureProfileResponse(**profile.model_dump())

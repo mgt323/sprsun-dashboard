@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from collections.abc import Sequence
 
@@ -222,3 +223,119 @@ def decode_register(reg: RegisterDef, raw_values: Sequence[int | bool]) -> Decod
         )
 
     raise ValueError(f"Unsupported data_type: {reg.data_type!r}")
+
+
+def raw_values_equal(a: int | bool, b: int | bool) -> bool:
+    """Compare two raw Modbus values strictly without bool/int cross-type coercion."""
+    return (isinstance(a, bool) is isinstance(b, bool)) and a == b
+
+
+def encode_register_value(reg: RegisterDef, value: bool | int | float) -> int | bool:
+    """Validate and encode a logical value into a single-register FC05/FC06 wire value."""
+    if not reg.is_writable or reg.write_policy is None:
+        raise ValueError(f"Register {reg.key!r} is not in the writable allowlist")
+    wp = reg.write_policy
+
+    if reg.data_type == DataType.BOOL:
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"Register {reg.key!r} expects a boolean value, got {type(value).__name__}"
+            )
+        return value
+
+    if reg.data_type in (DataType.INT16, DataType.UINT16):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"Register {reg.key!r} expects a numeric value, got {value!r}")
+        if not math.isfinite(value):
+            raise ValueError(f"Register {reg.key!r} value must be finite, got {value!r}")
+        assert wp.min_value is not None and wp.max_value is not None and wp.step is not None
+        if value < wp.min_value - 1e-9 or value > wp.max_value + 1e-9:
+            raise ValueError(
+                f"Register {reg.key!r} value {value} out of bounds "
+                f"[{wp.min_value}, {wp.max_value}]"
+            )
+        steps_from_min = (float(value) - wp.min_value) / wp.step
+        if abs(steps_from_min - round(steps_from_min)) > 1e-6:
+            raise ValueError(
+                f"Register {reg.key!r} value {value} is not aligned to step {wp.step} "
+                f"from min {wp.min_value}"
+            )
+        raw_int = round((float(value) - reg.offset) / reg.scale)
+        lo_bound, hi_bound = (
+            (-32768, 32767) if reg.data_type == DataType.INT16 else (0, 65535)
+        )
+        if not (lo_bound <= raw_int <= hi_bound):
+            raise ValueError(
+                f"Register {reg.key!r} encoded raw {raw_int} exceeds {reg.data_type.value} bounds"
+            )
+        raw_u16 = raw_int & 0xFFFF
+        decoded_val = decode_register(reg, [raw_u16]).value
+        if not isinstance(decoded_val, (int, float)) or isinstance(decoded_val, bool):
+            raise ValueError(f"Register {reg.key!r} round-trip decode produced non-numeric value")
+        if abs(float(decoded_val) - float(value)) > 1e-6:
+            raise ValueError(
+                f"Register {reg.key!r} value {value} does not round-trip cleanly "
+                f"(decoded {decoded_val})"
+            )
+        return raw_u16
+
+    if reg.data_type == DataType.ENUM:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(
+                f"Register {reg.key!r} expects an integer enum code, got {value!r}"
+            )
+        allowed = wp.allowed_values or []
+        if value not in allowed:
+            raise ValueError(
+                f"Register {reg.key!r} enum code {value} not in allowed_values {allowed}"
+            )
+        return value & 0xFFFF
+
+    raise ValueError(f"Unsupported writable data_type: {reg.data_type!r}")
+
+
+def parse_cli_value(
+    data_type: DataType,
+    raw_text: str,
+    *,
+    enum_values: dict[int, str] | None = None,
+) -> bool | int | float:
+    """Parse CLI text into a typed logical value before calling the control API."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        raise ValueError("Value must not be empty")
+
+    if data_type == DataType.BOOL:
+        lower = cleaned.lower()
+        if lower in ("true", "on", "1", "yes"):
+            return True
+        if lower in ("false", "off", "0", "no"):
+            return False
+        raise ValueError(f"Invalid boolean value {raw_text!r}; expected true/false/on/off/1/0")
+
+    if data_type in (DataType.INT16, DataType.UINT16):
+        if not any(ch in cleaned for ch in (".", "e", "E")):
+            try:
+                return int(cleaned)
+            except ValueError:
+                pass
+        try:
+            num = float(cleaned)
+        except ValueError as exc:
+            raise ValueError(f"Invalid numeric value {raw_text!r}") from exc
+        if not math.isfinite(num):
+            raise ValueError(f"Numeric value must be finite: {raw_text!r}")
+        return num
+
+    if data_type == DataType.ENUM:
+        try:
+            return int(cleaned)
+        except ValueError:
+            pass
+        lower = cleaned.lower()
+        for code, label in (enum_values or {}).items():
+            if label.strip().lower() == lower:
+                return code
+        raise ValueError(f"Invalid enum value {raw_text!r}; expected integer code or known label")
+
+    raise ValueError(f"Unsupported CLI value data_type: {data_type.value!r}")

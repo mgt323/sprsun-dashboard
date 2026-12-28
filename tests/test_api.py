@@ -29,7 +29,12 @@ from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import (
     ActivePowerBucketPoint,
+    AuditEventType,
+    CommandStatus,
     ConfigSnapshotRow,
+    ControlAuditRow,
+    ControlCommandRow,
+    ControlQueueSummary,
     DailySignaturePoint,
     DiagnosticsReport,
     DiagnosticsSummary,
@@ -170,8 +175,8 @@ class FakeReadRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
-        flow_lpm: float = 16.5,
-        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        flow_lpm: float | None = None,
+        glycol_heat_cap_wh_per_l_k: float | None = None,
     ) -> EnergySummary:
         self._check()
         self.last_calls["energy"] = (
@@ -285,8 +290,43 @@ class FakeReadRepository:
         self._check()
         self.last_calls["settings_snapshot"] = True
         if self.settings_data is not None:
-            return self.settings_data
-        return SettingsSnapshotData()
+            return self.settings_data.model_copy(update={"calibration": self.calibration})
+        return SettingsSnapshotData(calibration=self.calibration)
+
+    def fetch_latest_config_snapshot(self) -> ConfigSnapshotRow | None:
+        self._check()
+        return self.snapshots[0] if self.snapshots else None
+
+    def get_control_queue_summary(self, now_utc: datetime) -> ControlQueueSummary:
+        self._check()
+        return ControlQueueSummary(latest_fast_diag=self.latest_diagnostic)
+
+    def list_control_commands(
+        self,
+        *,
+        limit: int = 30,
+        status: CommandStatus | None = None,
+        register_key: str | None = None,
+    ) -> list[ControlCommandRow]:
+        self._check()
+        return []
+
+    def get_control_command_with_events(
+        self,
+        command_id: int,
+    ) -> tuple[ControlCommandRow, list[ControlAuditRow]] | None:
+        self._check()
+        return None
+
+    def list_control_audit(
+        self,
+        *,
+        limit: int = 50,
+        register_key: str | None = None,
+        event_type: AuditEventType | None = None,
+    ) -> list[ControlAuditRow]:
+        self._check()
+        return []
 
     def query_energy_temperature_profile(
         self,
@@ -295,8 +335,8 @@ class FakeReadRepository:
         *,
         model: Literal["vi", "direct"] | None = None,
         tz: str,
-        flow_lpm: float = 16.5,
-        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        flow_lpm: float | None = None,
+        glycol_heat_cap_wh_per_l_k: float | None = None,
         now_utc: datetime | None = None,
     ) -> EnergyTemperatureProfile:
         self._check()
@@ -389,10 +429,21 @@ def test_api_routes_are_strictly_get_only(fw2325_mock_register_map: RegisterMap)
         api_cfg=ApiConfig(_env_file=None),  # type: ignore[call-arg]
         weather_cfg=WeatherConfig(_env_file=None),  # type: ignore[call-arg]
     )
-    forbidden = {"POST", "PUT", "PATCH", "DELETE"}
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            assert not (route.methods & forbidden), f"Write method on {route.path}: {route.methods}"
+    allowed_non_get = {
+        ("POST", "/api/v1/control/preview"),
+        ("POST", "/api/v1/control/commands"),
+        ("POST", "/api/v1/control/commands/{command_id}/cancel"),
+        ("PUT", "/api/v1/calibration"),
+    }
+    found_non_get: set[tuple[str, str]] = set()
+    for path, path_item in app.openapi()["paths"].items():
+        for method in path_item:
+            upper = method.upper()
+            if upper not in {"GET", "HEAD", "OPTIONS"}:
+                found_non_get.add((upper, path))
+    assert found_non_get == allowed_non_get
+    # Keep APIRoute import active for static route checks.
+    assert any(isinstance(r, APIRoute) for r in app.routes)
 
 
 def test_health_ok_and_degraded(fw2325_mock_register_map: RegisterMap) -> None:

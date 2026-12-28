@@ -13,8 +13,11 @@ from sprsun_monitor.registers.codec import (
     decode_int32,
     decode_register,
     decode_uint32,
+    encode_register_value,
+    parse_cli_value,
+    raw_values_equal,
 )
-from sprsun_monitor.registers.schema import DataType, RegisterDef, WordOrder
+from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap, WordOrder
 
 
 def test_decode_int16_negative_and_extremes() -> None:
@@ -118,3 +121,56 @@ def test_decode_fw2325_antilegionella_float32_and_signed_config_temps() -> None:
     assert ext_temp is not None and heat_x1 is not None
     assert decode_register(ext_temp, [(-150) & 0xFFFF]).value == pytest.approx(-15.0)
     assert decode_register(heat_x1, [(-96) & 0xFFFF]).value == pytest.approx(-9.6)
+
+
+def test_encode_register_value_cli_parser_and_strict_raw_equality(
+    control_mock_register_map: RegisterMap,
+) -> None:
+    assert raw_values_equal(True, True) is True
+    assert raw_values_equal(False, False) is True
+    assert raw_values_equal(1, 1) is True
+    assert raw_values_equal(True, 1) is False
+    assert raw_values_equal(False, 0) is False
+
+    coil = control_mock_register_map.by_key("unit_power_on")
+    heat = control_mock_register_map.by_key("heating_setpoint")
+    tz1_heat = control_mock_register_map.by_key("tz1_heating_temp")
+    timer_h = control_mock_register_map.by_key("timer1_tue_on_hour")
+    enum_reg = control_mock_register_map.by_key("test_mode_enum")
+    unver = control_mock_register_map.by_key("cooling_setpoint")
+    assert all(r is not None for r in (coil, heat, tz1_heat, timer_h, enum_reg, unver))
+
+    assert encode_register_value(coil, True) is True  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="boolean"):
+        encode_register_value(coil, 1)  # type: ignore[arg-type]
+
+    assert encode_register_value(heat, 28.5) == 285  # type: ignore[arg-type]
+    assert encode_register_value(tz1_heat, -10.0) == ((-100) & 0xFFFF)  # type: ignore[arg-type]
+    assert encode_register_value(timer_h, 6) == 6  # type: ignore[arg-type]
+    assert encode_register_value(enum_reg, 1) == 1  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="not in the writable allowlist"):
+        encode_register_value(unver, 25.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="out of bounds"):
+        encode_register_value(heat, 50.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="aligned to step"):
+        encode_register_value(heat, 28.55)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="numeric"):
+        encode_register_value(heat, True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="finite"):
+        encode_register_value(heat, float("nan"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="not in allowed_values"):
+        encode_register_value(enum_reg, 2)  # type: ignore[arg-type]
+
+    assert parse_cli_value(DataType.BOOL, "on") is True
+    assert parse_cli_value(DataType.BOOL, "OFF") is False
+    assert parse_cli_value(DataType.BOOL, "1") is True
+    assert parse_cli_value(DataType.BOOL, "0") is False
+    assert parse_cli_value(DataType.INT16, "-9.6") == pytest.approx(-9.6)
+    assert parse_cli_value(DataType.UINT16, "6") == 6
+    assert parse_cli_value(DataType.ENUM, "1", enum_values={0: "Auto", 1: "Heating"}) == 1
+    assert parse_cli_value(DataType.ENUM, "heating", enum_values={0: "Auto", 1: "Heating"}) == 1
+    with pytest.raises(ValueError):
+        parse_cli_value(DataType.BOOL, "maybe")
+    with pytest.raises(ValueError):
+        parse_cli_value(DataType.INT16, "nan")

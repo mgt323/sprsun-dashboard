@@ -662,6 +662,8 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U06: Enable=True, Disable=False."
+    write_policy:
+      enabled: true
 
   - key: auto_start_enable
     name: Auto Start Enable (U09)
@@ -673,6 +675,8 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U09: Disable=False, Enable=True."
+    write_policy:
+      enabled: true
 
   - key: timezone_onoff_enable
     name: Timezone ON/OFF Schedule Enable (C102)
@@ -684,6 +688,8 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C102: Enable=True, Disable=False."
+    write_policy:
+      enabled: true
 
   - key: timezone_setpoint_enable
     name: Timezone Setpoint Schedule Enable (C102)
@@ -695,6 +701,8 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C102: Enable=True, Disable=False."
+    write_policy:
+      enabled: true
 
   - key: unit_power_on
     name: Unit Power ON/OFF
@@ -706,6 +714,9 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28: True=ON, False=OFF; turning OFF transitions FC03@217 from 1 to 6."
+    write_policy:
+      enabled: true
+      side_effect_note: "Stops/starts compressor and transitions FC03@217 (1 <-> 6)."
 
   - key: pump_auto_enable
     name: Circulation Pump Auto Mode (U05)
@@ -717,6 +728,9 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U05 Pump auto: DISABLE=False, ENABLE=True."
+    write_policy:
+      enabled: true
+      side_effect_note: "Boiler-room pump is fixed 3-speed AC; keep disabled unless hardware changes."
 
   - key: amb_temp_switch_enable
     name: Ambient Temp Mode Switch Enable (U10)
@@ -728,6 +742,9 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U10: Disable=False, Enable=True; enabling switched FC03@0 from 1 to 4."
+    write_policy:
+      enabled: true
+      side_effect_note: "Enabling switches work_mode (FC03@0) 1 -> 4."
 
   - key: antilegionella_enable
     name: AntiLegionella Enable (U14)
@@ -739,6 +756,8 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U14 Enable antileg.: NO=False, YES=True."
+    write_policy:
+      enabled: true
 
   # =========================================================================
   # Configuration & Setpoints — Usermask U00..U10 (FC03)
@@ -769,6 +788,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U01 (28.5 -> 28.6 -> 28.5 °C)."
+    write_policy:
+      enabled: true
+      min_value: 15.0
+      max_value: 45.0
+      step: 0.1
 
   - key: cooling_setpoint
     name: Cooling Setpoint (U01)
@@ -1150,6 +1174,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on U12 Y1 (32.1 -> 32.0 -> 32.1 °C)."
+    write_policy:
+      enabled: true
+      min_value: 15.0
+      max_value: 50.0
+      step: 0.1
 
   - key: eco_heat_y2_temp
     name: Eco Mode Heat Setpoint Y2 (U12)
@@ -1293,6 +1322,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-observed Dec 28 on U13 Y4 (40.6 -> 40.7 °C); located in upper curve tail block (336..338)."
+    write_policy:
+      enabled: true
+      min_value: 20.0
+      max_value: 55.0
+      step: 0.1
 
   # =========================================================================
   # Configuration — Schedules: TIMER1 C103/C103-1 (FC03 218..245)
@@ -1333,6 +1367,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C103 (7 -> 6)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_tue_on_min
     name: TIMER1 Tuesday ON Minute (C103)
@@ -1649,6 +1688,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C104 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer2_mon_on_min
     name: TIMER2 Monday ON Minute (C104)
@@ -1746,6 +1790,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C104-1 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer2_fri_on_min
     name: TIMER2 Friday ON Minute (C104-1)
@@ -1819,6 +1868,11 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C104 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer2_mon_off_min
     name: TIMER2 Monday OFF Minute (C104)
@@ -1992,6 +2046,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz1_heating_temp
     name: Timezone 1 Heating Temp (C105)
@@ -2005,6 +2065,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz1_tank_temp
     name: Timezone 1 Tank Temp (C105)
@@ -2018,6 +2084,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz2_cooling_temp
     name: Timezone 2 Cooling Temp (C106)
@@ -2031,6 +2103,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz2_heating_temp
     name: Timezone 2 Heating Temp (C106)
@@ -2044,6 +2122,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz2_tank_temp
     name: Timezone 2 Tank Temp (C106)
@@ -2057,6 +2141,12 @@ registers:
     verified: true
     source: panel-ab-verified-fw2325
     notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: -10.0
+      max_value: 50.0
+      step: 0.1
+      side_effect_note: "C105/C106 start times are not mapped over Modbus; verify panel schedule before changing."
 
   - key: tz3_cooling_temp
     name: Timezone 3 Cooling Temp (C107)

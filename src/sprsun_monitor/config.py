@@ -241,6 +241,45 @@ class ApiConfig(BaseSettings):
         return self
 
 
+MIN_COMMAND_TTL_S = 10
+DEFAULT_COMMAND_TTL_S = 60
+MAX_COMMAND_TTL_S = 300
+QUEUE_POLL_INTERVAL_S = 1.0
+MAX_DRY_RUNS_PER_HOUR = 60
+RW_POOL_MIN_SIZE = 1
+RW_POOL_MAX_SIZE = 2
+POLLER_LEADER_LOCK_KEY = 0x53505253_00040001
+CONTROL_ENQUEUE_LOCK_KEY = 0x53505253_00040002
+
+
+class ControlConfig(BaseSettings):
+    """Phase 4b Modbus write-gate kill-switch, rate budget, and settle timing."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_CONTROL_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    enabled: bool = False
+    max_writes_per_hour: int = Field(default=30, ge=1, le=500)
+    post_write_settle_ms: int = Field(default=250, ge=0, le=5000)
+
+
+class CliConfig(BaseSettings):
+    """Remote HTTP API defaults for Phase 4b CLI control and calibration commands."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    api_url: str = "http://127.0.0.1:8080"
+
+
 class ScanRange(BaseModel):
     """Inclusive address range for a single read-only Modbus function code."""
 

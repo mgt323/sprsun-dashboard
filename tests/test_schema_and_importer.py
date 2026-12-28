@@ -10,6 +10,8 @@ from pydantic import ValidationError
 from sprsun_monitor.config import (
     DEFAULT_FOULING_BANDS_KW,
     ApiConfig,
+    CliConfig,
+    ControlConfig,
     DatabaseConfig,
     FoulingBand,
     PollerConfig,
@@ -25,6 +27,7 @@ from sprsun_monitor.registers.schema import (
     RawBlockDef,
     RegisterDef,
     RegisterMap,
+    WritePolicy,
 )
 
 _STARTER_MAP = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
@@ -469,3 +472,214 @@ def test_weather_config_defaults_and_validation(monkeypatch: pytest.MonkeyPatch)
         WeatherConfig(_env_file=None, forecast_days=8)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
         WeatherConfig(_env_file=None, forecast_days=0)  # type: ignore[call-arg]
+
+
+def test_control_config_cli_config_and_live_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "SPRSUN_CONTROL_ENABLED",
+        "SPRSUN_CONTROL_MAX_WRITES_PER_HOUR",
+        "SPRSUN_CONTROL_POST_WRITE_SETTLE_MS",
+        "SPRSUN_API_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    ctrl = ControlConfig(_env_file=None)  # type: ignore[call-arg]
+    assert set(ControlConfig.model_fields.keys()) == {
+        "enabled",
+        "max_writes_per_hour",
+        "post_write_settle_ms",
+    }
+    assert ctrl.enabled is False
+    assert ctrl.max_writes_per_hour == 30
+    assert ctrl.post_write_settle_ms == 250
+
+    with pytest.raises(ValidationError):
+        ControlConfig(_env_file=None, max_writes_per_hour=0)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        ControlConfig(_env_file=None, max_writes_per_hour=501)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        ControlConfig(_env_file=None, post_write_settle_ms=5001)  # type: ignore[call-arg]
+
+    cli_cfg = CliConfig(_env_file=None)  # type: ignore[call-arg]
+    assert cli_cfg.api_url == "http://127.0.0.1:8080"
+
+    reg_map = load_register_map(_STARTER_MAP)
+    writable = reg_map.writable_registers()
+    expected_keys = {
+        "chassis_crank_heater_enable",
+        "auto_start_enable",
+        "timezone_onoff_enable",
+        "timezone_setpoint_enable",
+        "unit_power_on",
+        "pump_auto_enable",
+        "amb_temp_switch_enable",
+        "antilegionella_enable",
+        "heating_setpoint",
+        "eco_heat_y1_temp",
+        "eco_hot_water_y4_temp",
+        "timer1_tue_on_hour",
+        "timer2_mon_on_hour",
+        "timer2_fri_on_hour",
+        "timer2_mon_off_hour",
+        "tz1_cooling_temp",
+        "tz1_heating_temp",
+        "tz1_tank_temp",
+        "tz2_cooling_temp",
+        "tz2_heating_temp",
+        "tz2_tank_temp",
+    }
+    assert len(writable) == 21
+    assert {r.key for r in writable} == expected_keys
+    for excluded in (
+        "work_mode",
+        "pump_work_mode",
+        "antilegionella_temp_setpoint",
+        "rtc_hour",
+        "rtc_minute",
+        "fw_version",
+    ):
+        r = reg_map.by_key(excluded)
+        assert r is not None and not r.is_writable
+
+
+def test_write_policy_validation_rejects_unsafe_configs() -> None:
+    # Unverified
+    with pytest.raises(ValidationError, match="verified=True"):
+        RegisterDef(
+            key="unver",
+            name="Unver",
+            fc=1,
+            address=1,
+            data_type=DataType.BOOL,
+            poll_tier=PollTier.SLOW,
+            verified=False,
+            write_policy=WritePolicy(enabled=True),
+        )
+    # Fast tier
+    with pytest.raises(ValidationError, match="poll_tier='slow'"):
+        RegisterDef(
+            key="fast_reg",
+            name="Fast",
+            fc=1,
+            address=1,
+            data_type=DataType.BOOL,
+            poll_tier=PollTier.FAST,
+            verified=True,
+            write_policy=WritePolicy(enabled=True),
+        )
+    # FC02
+    with pytest.raises(ValidationError, match="FC01 or FC03"):
+        RegisterDef(
+            key="di_reg",
+            name="DI",
+            fc=2,
+            address=1,
+            data_type=DataType.BOOL,
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True),
+        )
+    # Multi-register float32
+    with pytest.raises(ValidationError, match="1 register"):
+        RegisterDef(
+            key="f32_reg",
+            name="F32",
+            fc=3,
+            address=471,
+            data_type=DataType.FLOAT32,
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, min_value=0.0, max_value=10.0, step=1.0),
+        )
+    # Protected group / address
+    with pytest.raises(ValidationError, match="protected group"):
+        RegisterDef(
+            key="rtc_bad",
+            name="RTC",
+            fc=3,
+            address=10,
+            data_type=DataType.UINT16,
+            group="rtc",
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, min_value=0, max_value=23, step=1),
+        )
+    with pytest.raises(ValidationError, match="protected address"):
+        RegisterDef(
+            key="fw_addr",
+            name="FW",
+            fc=3,
+            address=328,
+            data_type=DataType.UINT16,
+            group="other",
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, min_value=0, max_value=10, step=1),
+        )
+    # Non-positive scale & off-grid step
+    with pytest.raises(ValidationError, match="scale > 0"):
+        RegisterDef(
+            key="bad_scale",
+            name="BadScale",
+            fc=3,
+            address=10,
+            data_type=DataType.INT16,
+            scale=0.0,
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, min_value=0, max_value=10, step=1),
+        )
+    with pytest.raises(ValidationError, match="integer register grid"):
+        RegisterDef(
+            key="off_grid",
+            name="OffGrid",
+            fc=3,
+            address=10,
+            data_type=DataType.INT16,
+            scale=0.1,
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, min_value=10.05, max_value=20.0, step=0.1),
+        )
+    # Enum outside enum_values
+    with pytest.raises(ValidationError, match="missing from enum_values"):
+        RegisterDef(
+            key="bad_enum",
+            name="BadEnum",
+            fc=3,
+            address=5,
+            data_type=DataType.ENUM,
+            enum_values={0: "Off"},
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True, allowed_values=[0, 1]),
+        )
+    # Bitmask
+    with pytest.raises(ValidationError, match="cannot be writable"):
+        RegisterDef(
+            key="bad_mask",
+            name="BadMask",
+            fc=3,
+            address=5,
+            data_type=DataType.BITMASK,
+            poll_tier=PollTier.SLOW,
+            verified=True,
+            write_policy=WritePolicy(enabled=True),
+        )
+    # Missing slow raw_block coverage
+    with pytest.raises(ValidationError, match="not covered by any slow-tier raw_block"):
+        RegisterMap(
+            registers=[
+                RegisterDef(
+                    key="uncovered",
+                    name="Uncovered",
+                    fc=1,
+                    address=50,
+                    data_type=DataType.BOOL,
+                    poll_tier=PollTier.SLOW,
+                    verified=True,
+                    write_policy=WritePolicy(enabled=True),
+                )
+            ],
+            raw_blocks=[],
+        )

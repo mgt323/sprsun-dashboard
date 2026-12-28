@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sprsun_monitor.energy.models import BasisIntegrals, PowerCalibration
 
@@ -51,6 +52,189 @@ class StorageUnavailableError(RuntimeError):
 
 class StorageTimeoutError(StorageUnavailableError):
     """Raised when a PostgreSQL statement is canceled due to statement_timeout."""
+
+
+class ControlSchemaNotReadyError(StorageUnavailableError):
+    """Raised when Phase 4b migration 003 tables/columns are not yet applied."""
+
+
+class ControlQueueConflictError(RuntimeError):
+    """Raised on active-register uniqueness collision or invalid cancel state transition."""
+
+
+class ControlStaleStateError(RuntimeError):
+    """Raised on snapshot or calibration compare-and-swap mismatch."""
+
+
+class ControlRateLimitError(RuntimeError):
+    """Raised when rolling 1-hour live or dry-run control budget is exhausted."""
+
+
+class CalibrationNotFoundError(RuntimeError):
+    """Raised when no active `power_calibration` row exists for update."""
+
+
+CommandStatus = Literal[
+    "queued",
+    "executing",
+    "succeeded",
+    "dry_run_ok",
+    "skipped_noop",
+    "cancelled",
+    "expired",
+    "rejected_disabled",
+    "rejected_rate_limit",
+    "failed_stale_state",
+    "failed_validation",
+    "failed_modbus",
+    "failed_verify_mismatch",
+    "failed_ambiguous",
+    "failed_interrupted",
+]
+
+AuditEventType = Literal[
+    "enqueued",
+    "claimed",
+    "succeeded",
+    "dry_run_ok",
+    "skipped_noop",
+    "cancelled",
+    "expired",
+    "rejected_disabled",
+    "rejected_rate_limit",
+    "failed_stale_state",
+    "failed_validation",
+    "failed_modbus",
+    "failed_verify_mismatch",
+    "failed_ambiguous",
+    "failed_interrupted",
+]
+
+_CALIBRATION_NOT_NULL_FIELDS: frozenset[str] = frozenset(
+    {
+        "inverter_efficiency",
+        "motor_pf",
+        "inverter_active_overhead_w",
+        "fan_idle_w",
+        "fan_max_w",
+        "fan_ref_rpm",
+        "pump_min_w",
+        "pump_var_w",
+        "chassis_heater_w",
+        "crank_heater_w",
+        "backup_heater_w",
+        "standby_w",
+        "default_comp_model",
+        "estimated_flow_lpm",
+        "glycol_heat_cap_wh_per_l_k",
+    }
+)
+
+
+class CalibrationPatch(BaseModel):
+    """Validated partial update for the 16 editable `power_calibration` columns."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    inverter_efficiency: float | None = Field(default=None, gt=0.0, le=1.0)
+    motor_pf: float | None = Field(default=None, gt=0.0, le=1.0)
+    inverter_active_overhead_w: float | None = Field(default=None, ge=0.0)
+    fan_idle_w: float | None = Field(default=None, ge=0.0)
+    fan_max_w: float | None = Field(default=None, ge=0.0)
+    fan_ref_rpm: float | None = Field(default=None, gt=0.0)
+    pump_min_w: float | None = Field(default=None, ge=0.0)
+    pump_var_w: float | None = Field(default=None, ge=0.0)
+    chassis_heater_w: float | None = Field(default=None, ge=0.0)
+    crank_heater_w: float | None = Field(default=None, ge=0.0)
+    backup_heater_w: float | None = Field(default=None, ge=0.0)
+    standby_w: float | None = Field(default=None, ge=0.0)
+    default_comp_model: Literal["vi", "direct"] | None = None
+    estimated_flow_lpm: float | None = Field(default=None, gt=0.0, le=200.0)
+    glycol_heat_cap_wh_per_l_k: float | None = Field(default=None, gt=0.5, le=1.5)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _validate_patch_fields(self) -> CalibrationPatch:
+        if not self.model_fields_set:
+            raise ValueError("Calibration patch must include at least one field")
+        for field_name in self.model_fields_set:
+            val = getattr(self, field_name)
+            if field_name in _CALIBRATION_NOT_NULL_FIELDS and val is None:
+                raise ValueError(f"Calibration field {field_name!r} cannot be null")
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError(f"Calibration field {field_name!r} must be finite")
+        return self
+
+
+class ControlCommandRow(BaseModel):
+    """Persisted row matching `control_commands`."""
+
+    id: int
+    created_at: datetime
+    expires_at: datetime
+    claimed_at: datetime | None = None
+    completed_at: datetime | None = None
+    register_key: str
+    fc: int
+    address: int
+    write_fc: int
+    target_value: bool | int | float
+    target_raw: bool | int
+    expected_current_raw: bool | int
+    pre_read_raw: bool | int | None = None
+    post_read_raw: bool | int | None = None
+    dry_run: bool = False
+    source: str = "api"
+    reason: str | None = None
+    status: CommandStatus
+    error_code: int | None = None
+    error_message: str | None = None
+    write_latency_ms: float | None = None
+    verify_latency_ms: float | None = None
+
+
+class ControlAuditRow(BaseModel):
+    """Persisted row matching `control_audit_log`."""
+
+    id: int
+    ts: datetime
+    command_id: int
+    event_type: AuditEventType
+    register_key: str
+    fc: int
+    address: int
+    dry_run: bool
+    source: str
+    before_raw: bool | int | None = None
+    target_raw: bool | int | None = None
+    after_raw: bool | int | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ControlQueueSummary(BaseModel):
+    """Consolidated queue and poller liveness summary for `/api/v1/control/status` & `/preview`."""
+
+    latest_fast_diag: PollDiagnosticRow | None = None
+    pending_count: int = 0
+    writes_last_hour: int = 0
+    dry_runs_last_hour: int = 0
+    active_live_registers: list[str] = Field(default_factory=list)
+    active_dry_run_registers: list[str] = Field(default_factory=list)
+
+
+class PendingCommandCompletion(BaseModel):
+    """1-slot retry buffer held by `TwoTierPoller` when `complete_command()` hits DB outage."""
+
+    command_id: int
+    status: CommandStatus
+    completed_at: datetime
+    pre_read_raw: bool | int | None = None
+    post_read_raw: bool | int | None = None
+    error_code: int | None = None
+    error_message: str | None = None
+    write_latency_ms: float | None = None
+    verify_latency_ms: float | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class TelemetryFastRow(BaseModel):
@@ -322,6 +506,7 @@ class SettingsSnapshotData(BaseModel):
     """Consolidated read-only settings snapshot + live curve operating point."""
 
     snapshot: ConfigSnapshotRow | None = None
+    calibration: PowerCalibration = Field(default_factory=PowerCalibration)
     latest_telemetry_ts: datetime | None = None
     outdoor_temp_c: float | None = None
     inlet_temp_c: float | None = None

@@ -15,6 +15,7 @@ from sprsun_monitor.api.schemas import (
     WeatherMetadata,
 )
 from sprsun_monitor.config import ApiConfig, WeatherConfig
+from sprsun_monitor.energy.models import PowerCalibration
 from sprsun_monitor.modbus.types import FunctionCode
 from sprsun_monitor.registers.codec import decode_register
 from sprsun_monitor.registers.schema import RegisterMap
@@ -103,9 +104,20 @@ def build_metadata_response(
     *,
     fast_interval_s: float = 25.0,
     weather_cfg: WeatherConfig | None = None,
+    calibration: PowerCalibration | None = None,
 ) -> MetadataResponse:
     """Build `/api/v1/metadata` payload directly from `RegisterMap`, `ApiConfig`, and weather."""
     resolved_weather = weather_cfg or WeatherConfig()
+    flow_lpm = (
+        calibration.estimated_flow_lpm
+        if calibration is not None
+        else api_cfg.estimated_flow_lpm
+    )
+    heat_cap = (
+        calibration.glycol_heat_cap_wh_per_l_k
+        if calibration is not None
+        else api_cfg.glycol_heat_cap_wh_per_l_k
+    )
     registers = [
         RegisterMetadataItem(
             key=reg.key,
@@ -127,8 +139,8 @@ def build_metadata_response(
         fc02_bits=build_fc02_bits_metadata(reg_map),
         cop_estimation=CopEstimationMetadata(
             is_estimated=True,
-            estimated_flow_lpm=api_cfg.estimated_flow_lpm,
-            glycol_heat_cap_wh_per_l_k=api_cfg.glycol_heat_cap_wh_per_l_k,
+            estimated_flow_lpm=flow_lpm,
+            glycol_heat_cap_wh_per_l_k=heat_cap,
         ),
         weather=WeatherMetadata(
             model=resolved_weather.model,

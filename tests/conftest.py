@@ -15,6 +15,7 @@ from sprsun_monitor.registers.schema import (
     RegisterDef,
     RegisterMap,
     WordOrder,
+    WritePolicy,
 )
 
 
@@ -376,3 +377,190 @@ def build_fw2325_mock_register_map() -> RegisterMap:
 @pytest.fixture
 def fw2325_mock_register_map() -> RegisterMap:
     return build_fw2325_mock_register_map()
+
+
+def build_control_mock_register_map() -> RegisterMap:
+    """Return a RegisterMap for Phase 4b control tests decoupled from config/registers.yaml."""
+    return RegisterMap(
+        registers=[
+            RegisterDef(
+                key="unit_power_on",
+                name="Unit Power ON/OFF",
+                fc=FunctionCode.COILS,
+                address=40,
+                data_type=DataType.BOOL,
+                group="config_mode",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+                write_policy=WritePolicy(
+                    enabled=True,
+                    side_effect_note="Stops/starts compressor.",
+                ),
+            ),
+            RegisterDef(
+                key="heating_setpoint",
+                name="Heating Setpoint",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=1,
+                data_type=DataType.INT16,
+                scale=0.1,
+                unit="°C",
+                group="config_setpoints",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+                write_policy=WritePolicy(
+                    enabled=True,
+                    min_value=15.0,
+                    max_value=45.0,
+                    step=0.1,
+                ),
+            ),
+            RegisterDef(
+                key="cooling_setpoint",
+                name="Cooling Setpoint",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=2,
+                data_type=DataType.INT16,
+                scale=0.1,
+                unit="°C",
+                group="config_setpoints",
+                poll_tier=PollTier.SLOW,
+                verified=False,
+            ),
+            RegisterDef(
+                key="test_mode_enum",
+                name="Test Mode Enum",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=5,
+                data_type=DataType.ENUM,
+                enum_values={0: "Auto", 1: "Heating", 2: "Cooling"},
+                group="config_mode",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+                write_policy=WritePolicy(
+                    enabled=True,
+                    allowed_values=[0, 1],
+                ),
+            ),
+            RegisterDef(
+                key="timer1_tue_on_hour",
+                name="TIMER1 Tue ON Hour",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=220,
+                data_type=DataType.UINT16,
+                scale=1.0,
+                unit="h",
+                group="config_schedules",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+                write_policy=WritePolicy(
+                    enabled=True,
+                    min_value=0,
+                    max_value=23,
+                    step=1,
+                ),
+            ),
+            RegisterDef(
+                key="tz1_heating_temp",
+                name="Timezone 1 Heating Temp",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=248,
+                data_type=DataType.INT16,
+                scale=0.1,
+                unit="°C",
+                group="config_schedules",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+                write_policy=WritePolicy(
+                    enabled=True,
+                    min_value=-10.0,
+                    max_value=50.0,
+                    step=0.1,
+                ),
+            ),
+            RegisterDef(
+                key="rtc_hour",
+                name="RTC Hour",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=185,
+                data_type=DataType.UINT16,
+                scale=1.0,
+                group="rtc",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+            ),
+            RegisterDef(
+                key="fw_version",
+                name="Firmware Version",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=328,
+                data_type=DataType.UINT16,
+                scale=1.0,
+                group="metadata",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+            ),
+            RegisterDef(
+                key="antilegionella_temp_setpoint",
+                name="AntiLegionella Temp Setpoint",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                address=471,
+                data_type=DataType.FLOAT32,
+                word_order=WordOrder.BIG,
+                scale=1.0,
+                unit="°C",
+                group="config_antilegionella",
+                poll_tier=PollTier.SLOW,
+                verified=True,
+            ),
+        ],
+        raw_blocks=[
+            RawBlockDef(
+                key="raw_fc01_coils_0_59",
+                fc=FunctionCode.COILS,
+                start=0,
+                count=60,
+                poll_tier=PollTier.SLOW,
+            ),
+            RawBlockDef(
+                key="raw_fc03_config_0_50",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                start=0,
+                count=51,
+                poll_tier=PollTier.SLOW,
+            ),
+            RawBlockDef(
+                key="raw_fc03_rtc_182_187",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                start=182,
+                count=6,
+                poll_tier=PollTier.SLOW,
+            ),
+            RawBlockDef(
+                key="raw_fc03_schedules_218_261",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                start=218,
+                count=44,
+                poll_tier=PollTier.SLOW,
+            ),
+            RawBlockDef(
+                key="raw_fc03_fw_325_329",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                start=325,
+                count=5,
+                poll_tier=PollTier.SLOW,
+            ),
+            RawBlockDef(
+                key="raw_fc03_antileg_471_476",
+                fc=FunctionCode.HOLDING_REGISTERS,
+                start=471,
+                count=6,
+                poll_tier=PollTier.SLOW,
+            ),
+        ],
+    )
+
+
+@pytest.fixture
+def control_mock_register_map() -> RegisterMap:
+    return build_control_mock_register_map()

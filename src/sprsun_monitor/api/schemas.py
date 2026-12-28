@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+)
 
 from sprsun_monitor.config import FoulingBand
 from sprsun_monitor.energy.cop import FrostRiskLevel, LiveCopSnapshot
@@ -13,6 +22,9 @@ from sprsun_monitor.energy.models import ComponentPower, EnergySummary, PowerCal
 from sprsun_monitor.energy.state import OperatingState
 from sprsun_monitor.registers.schema import DeviceMetadata
 from sprsun_monitor.storage.models import (
+    AuditEventType,
+    CalibrationPatch,
+    CommandStatus,
     DiagnosticsBucketRow,
     DiagnosticsSummary,
     EnergyTemperatureProfile,
@@ -336,6 +348,17 @@ VerificationStatus = Literal[
 ControlMode = Literal["modbus", "readonly_status", "manual_hardware"]
 
 
+class WritePolicySchema(BaseModel):
+    """Serializable view of `RegisterDef.write_policy`."""
+
+    enabled: bool = False
+    min_value: float | None = None
+    max_value: float | None = None
+    step: float | None = None
+    allowed_values: list[int] | None = None
+    side_effect_note: str | None = None
+
+
 class SettingParamItem(BaseModel):
     """Single decoded read-only controller configuration parameter."""
 
@@ -352,6 +375,7 @@ class SettingParamItem(BaseModel):
     verification_status: VerificationStatus
     control_mode: ControlMode
     write_candidate: bool
+    write_policy: WritePolicySchema | None = None
     screen: str | None = None
     notes: str | None = None
 
@@ -471,3 +495,170 @@ class SettingsResponse(BaseModel):
     missing_blocks: list[str] = Field(default_factory=list)
     groups: SettingsGroups
     manual_hardware: list[ManualHardwareSetting] = Field(default_factory=list)
+
+
+# =========================================================================
+# Phase 4b Control & Calibration Contracts
+# =========================================================================
+
+
+class AllowlistItem(BaseModel):
+    """Writable register metadata exposed by `GET /api/v1/control/status`."""
+
+    register_key: str
+    name: str
+    fc: int
+    address: int
+    write_fc: Literal[5, 6]
+    data_type: str
+    unit: str | None = None
+    scale: float
+    offset: float
+    enum_values: dict[int, str] | None = None
+    write_policy: WritePolicySchema
+
+
+class ControlStatusResponse(BaseModel):
+    """Kill-switch, poller health, budgets, and allowlist from `GET /api/v1/control/status`."""
+
+    control_enabled: bool
+    poller_alive: bool
+    latest_fast_age_s: float | None = None
+    pending_count: int
+    writes_last_hour: int
+    max_writes_per_hour: int
+    dry_runs_last_hour: int
+    max_dry_runs_per_hour: int
+    allowlist: list[AllowlistItem] = Field(default_factory=list)
+
+
+def _reject_non_finite_value(value: bool | int | float) -> bool | int | float:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("value must be finite")
+    return value
+
+
+class ControlPreviewRequest(BaseModel):
+    """Stateless preview request sent to `POST /api/v1/control/preview`."""
+
+    register_key: str
+    value: StrictBool | StrictInt | StrictFloat
+    dry_run: bool = False
+
+    @field_validator("value")
+    @classmethod
+    def _validate_finite(cls, value: bool | int | float) -> bool | int | float:
+        return _reject_non_finite_value(value)
+
+
+class ControlPreviewResponse(BaseModel):
+    """Impact preview returned by `POST /api/v1/control/preview`."""
+
+    register_key: str
+    name: str
+    fc: int
+    address: int
+    write_fc: Literal[5, 6]
+    unit: str | None = None
+    current_raw: bool | int
+    current_value: bool | int | float | str | None = None
+    target_raw: bool | int
+    target_value: bool | int | float
+    is_noop: bool
+    dry_run: bool
+    control_enabled: bool
+    can_execute: bool
+    expected_current_raw: bool | int
+    snapshot_ts: datetime
+    snapshot_age_s: float
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ControlCommandCreateRequest(BaseModel):
+    """Explicitly confirmed write enqueue request sent to `POST /api/v1/control/commands`."""
+
+    register_key: str
+    value: StrictBool | StrictInt | StrictFloat
+    expected_current_raw: StrictBool | StrictInt
+    confirm: Literal[True]
+    dry_run: bool = False
+    ttl_s: int | None = Field(default=None, ge=10, le=300)
+    source: str = Field(default="api", min_length=1, max_length=32)
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("value")
+    @classmethod
+    def _validate_finite(cls, value: bool | int | float) -> bool | int | float:
+        return _reject_non_finite_value(value)
+
+
+class ControlCommandItem(BaseModel):
+    """API representation of one `control_commands` row."""
+
+    id: int
+    created_at: datetime
+    expires_at: datetime
+    claimed_at: datetime | None = None
+    completed_at: datetime | None = None
+    register_key: str
+    fc: int
+    address: int
+    write_fc: int
+    target_value: bool | int | float
+    target_raw: bool | int
+    expected_current_raw: bool | int
+    pre_read_raw: bool | int | None = None
+    post_read_raw: bool | int | None = None
+    dry_run: bool
+    source: str
+    reason: str | None = None
+    status: CommandStatus
+    error_code: int | None = None
+    error_message: str | None = None
+    write_latency_ms: float | None = None
+    verify_latency_ms: float | None = None
+
+
+class ControlAuditItem(BaseModel):
+    """API representation of one `control_audit_log` row."""
+
+    id: int
+    ts: datetime
+    command_id: int
+    event_type: AuditEventType
+    register_key: str
+    fc: int
+    address: int
+    dry_run: bool
+    source: str
+    before_raw: bool | int | None = None
+    target_raw: bool | int | None = None
+    after_raw: bool | int | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ControlCommandDetailResponse(BaseModel):
+    """Command record and ordered audit timeline from `GET /api/v1/control/commands/{id}`."""
+
+    command: ControlCommandItem
+    events: list[ControlAuditItem] = Field(default_factory=list)
+
+
+class ControlCommandsListResponse(BaseModel):
+    """List wrapper from `GET /api/v1/control/commands`."""
+
+    items: list[ControlCommandItem] = Field(default_factory=list)
+
+
+class ControlAuditListResponse(BaseModel):
+    """List wrapper from `GET /api/v1/control/audit`."""
+
+    items: list[ControlAuditItem] = Field(default_factory=list)
+
+
+class CalibrationUpdateRequest(BaseModel):
+    """Explicitly confirmed CAS update sent to `PUT /api/v1/calibration`."""
+
+    patch: CalibrationPatch
+    expected_updated_at: AwareDatetime
+    confirm: Literal[True]

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.types.json import Jsonb
 
-from sprsun_monitor.config import validate_iana_timezone
+from sprsun_monitor.config import POLLER_LEADER_LOCK_KEY, validate_iana_timezone
 from sprsun_monitor.energy.cop import evaluate_bucket_cop
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import (
@@ -24,7 +24,11 @@ from sprsun_monitor.energy.models import (
 from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.migrator import MigrationRunner
 from sprsun_monitor.storage.models import (
+    AuditEventType,
+    CommandStatus,
     ConfigSnapshotRow,
+    ControlAuditRow,
+    ControlCommandRow,
     MigrationRecord,
     PollDiagnosticRow,
     StorageTimeoutError,
@@ -314,36 +318,228 @@ def _bucket_end_utc(bucket_start: datetime, bucket: str, tz: str | None) -> date
     return b_start + _ALL_BUCKET_DELTAS[bucket]
 
 
-def _fetch_active_calibration(conn: Any) -> PowerCalibration:
-    """Fetch the active `power_calibration` row with deterministic fallback."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT
-                name,
-                inverter_efficiency,
-                motor_pf,
-                inverter_active_overhead_w,
-                fan_idle_w,
-                fan_max_w,
-                fan_ref_rpm,
-                pump_min_w,
-                pump_var_w,
-                chassis_heater_w,
-                crank_heater_w,
-                backup_heater_w,
-                standby_w,
-                default_comp_model,
-                updated_at,
-                notes
-            FROM power_calibration
-            ORDER BY is_active DESC, id DESC
-            LIMIT 1
-            """
+_CONTROL_COMMAND_SELECT_COLUMNS = """
+    id, created_at, expires_at, claimed_at, completed_at,
+    register_key, fc, address, write_fc,
+    target_value, target_raw, expected_current_raw,
+    pre_read_raw, post_read_raw,
+    dry_run, source, reason, status,
+    error_code, error_message,
+    write_latency_ms, verify_latency_ms
+"""
+
+_CONTROL_AUDIT_SELECT_COLUMNS = """
+    id, ts, command_id, event_type,
+    register_key, fc, address, dry_run, source,
+    before_raw, target_raw, after_raw, details
+"""
+
+_LIVE_RATE_STATUSES = (
+    "'queued', 'executing', 'succeeded', 'failed_verify_mismatch', 'failed_ambiguous'"
+)
+
+
+def _opt_jsonb(val: Any) -> Any:
+    """Wrap non-None values in psycopg `Jsonb`; preserve Python `None` as SQL `NULL`."""
+    return Jsonb(val) if val is not None else None
+
+
+def _control_command_row_from_db(row: Sequence[Any]) -> ControlCommandRow:
+    return ControlCommandRow(
+        id=int(row[0]),
+        created_at=_ensure_utc(row[1]),
+        expires_at=_ensure_utc(row[2]),
+        claimed_at=_ensure_utc(row[3]) if row[3] is not None else None,
+        completed_at=_ensure_utc(row[4]) if row[4] is not None else None,
+        register_key=str(row[5]),
+        fc=int(row[6]),
+        address=int(row[7]),
+        write_fc=int(row[8]),
+        target_value=row[9],
+        target_raw=row[10],
+        expected_current_raw=row[11],
+        pre_read_raw=row[12],
+        post_read_raw=row[13],
+        dry_run=bool(row[14]),
+        source=str(row[15]),
+        reason=str(row[16]) if row[16] is not None else None,
+        status=row[17],
+        error_code=int(row[18]) if row[18] is not None else None,
+        error_message=str(row[19]) if row[19] is not None else None,
+        write_latency_ms=_opt_float(row[20]),
+        verify_latency_ms=_opt_float(row[21]),
+    )
+
+
+def _control_audit_row_from_db(row: Sequence[Any]) -> ControlAuditRow:
+    return ControlAuditRow(
+        id=int(row[0]),
+        ts=_ensure_utc(row[1]),
+        command_id=int(row[2]),
+        event_type=row[3],
+        register_key=str(row[4]),
+        fc=int(row[5]),
+        address=int(row[6]),
+        dry_run=bool(row[7]),
+        source=str(row[8]),
+        before_raw=row[9],
+        target_raw=row[10],
+        after_raw=row[11],
+        details=dict(row[12] or {}),
+    )
+
+
+def _insert_audit_event_on_cur(
+    cur: Any,
+    *,
+    ts: datetime,
+    command_id: int,
+    event_type: AuditEventType,
+    register_key: str,
+    fc: int,
+    address: int,
+    dry_run: bool,
+    source: str,
+    before_raw: bool | int | None,
+    target_raw: bool | int | None,
+    after_raw: bool | int | None,
+    details: dict[str, Any] | None = None,
+) -> None:
+    cur.execute(
+        """
+        INSERT INTO control_audit_log (
+            ts, command_id, event_type,
+            register_key, fc, address, dry_run, source,
+            before_raw, target_raw, after_raw, details
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            _ensure_utc(ts),
+            command_id,
+            event_type,
+            register_key,
+            fc,
+            address,
+            dry_run,
+            source,
+            _opt_jsonb(before_raw),
+            _opt_jsonb(target_raw),
+            _opt_jsonb(after_raw),
+            Jsonb(details or {}),
+        ),
+    )
+
+
+def _expire_queued_commands_on_cur(
+    cur: Any,
+    now_utc: datetime,
+    *,
+    register_key: str | None = None,
+    dry_run: bool | None = None,
+) -> int:
+    now_u = _ensure_utc(now_utc)
+    clauses = ["status = 'queued'", "expires_at <= %s"]
+    params: list[Any] = [now_u, now_u]
+    if register_key is not None:
+        clauses.append("register_key = %s")
+        params.append(register_key)
+    if dry_run is not None:
+        clauses.append("dry_run = %s")
+        params.append(dry_run)
+    where_sql = " AND ".join(clauses)
+    cur.execute(
+        f"""
+        UPDATE control_commands
+        SET status = 'expired', completed_at = %s
+        WHERE {where_sql}
+        RETURNING {_CONTROL_COMMAND_SELECT_COLUMNS}
+        """,
+        params,
+    )
+    expired_rows = [_control_command_row_from_db(r) for r in cur.fetchall()]
+    for cmd in expired_rows:
+        _insert_audit_event_on_cur(
+            cur,
+            ts=now_u,
+            command_id=cmd.id,
+            event_type="expired",
+            register_key=cmd.register_key,
+            fc=cmd.fc,
+            address=cmd.address,
+            dry_run=cmd.dry_run,
+            source=cmd.source,
+            before_raw=cmd.expected_current_raw,
+            target_raw=cmd.target_raw,
+            after_raw=None,
+            details={"reason": "ttl_expired"},
         )
-        row = cur.fetchone()
+    return len(expired_rows)
+
+
+def _fetch_active_calibration(conn: Any) -> PowerCalibration:
+    """Fetch the active `power_calibration` row with safe pre-migration-003 fallback."""
+    has_thermal_cols = True
+    row: Any = None
+    try:
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    name,
+                    inverter_efficiency,
+                    motor_pf,
+                    inverter_active_overhead_w,
+                    fan_idle_w,
+                    fan_max_w,
+                    fan_ref_rpm,
+                    pump_min_w,
+                    pump_var_w,
+                    chassis_heater_w,
+                    crank_heater_w,
+                    backup_heater_w,
+                    standby_w,
+                    default_comp_model,
+                    updated_at,
+                    notes,
+                    estimated_flow_lpm,
+                    glycol_heat_cap_wh_per_l_k
+                FROM power_calibration
+                ORDER BY is_active DESC, id DESC
+                LIMIT 1
+                """
+            )
+            row = cur.fetchone()
+    except psycopg.errors.UndefinedColumn:
+        has_thermal_cols = False
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    name,
+                    inverter_efficiency,
+                    motor_pf,
+                    inverter_active_overhead_w,
+                    fan_idle_w,
+                    fan_max_w,
+                    fan_ref_rpm,
+                    pump_min_w,
+                    pump_var_w,
+                    chassis_heater_w,
+                    crank_heater_w,
+                    backup_heater_w,
+                    standby_w,
+                    default_comp_model,
+                    updated_at,
+                    notes
+                FROM power_calibration
+                ORDER BY is_active DESC, id DESC
+                LIMIT 1
+                """
+            )
+            row = cur.fetchone()
     if row is None:
         return PowerCalibration()
+    defaults = PowerCalibration()
     return PowerCalibration(
         name=str(row[0]),
         inverter_efficiency=float(row[1]),
@@ -361,6 +557,16 @@ def _fetch_active_calibration(conn: Any) -> PowerCalibration:
         default_comp_model=row[13],
         updated_at=_ensure_utc(row[14]) if row[14] is not None else None,
         notes=str(row[15]) if row[15] is not None else None,
+        estimated_flow_lpm=(
+            float(row[16])
+            if has_thermal_cols and row[16] is not None
+            else defaults.estimated_flow_lpm
+        ),
+        glycol_heat_cap_wh_per_l_k=(
+            float(row[17])
+            if has_thermal_cols and row[17] is not None
+            else defaults.glycol_heat_cap_wh_per_l_k
+        ),
     )
 
 
@@ -372,8 +578,8 @@ def _query_energy_on_conn(
     bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
     model: Literal["vi", "direct"] | None = None,
     tz: str | None = None,
-    flow_lpm: float = 16.5,
-    glycol_heat_cap_wh_per_l_k: float = 1.07,
+    flow_lpm: float | None = None,
+    glycol_heat_cap_wh_per_l_k: float | None = None,
 ) -> EnergySummary:
     """Run calibration lookup and energy aggregation on one checked-out connection."""
     validated_tz = validate_iana_timezone(tz) if tz is not None else None
@@ -384,6 +590,12 @@ def _query_energy_on_conn(
     end_utc = _ensure_utc(end)
     cal = _fetch_active_calibration(conn)
     selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
+    resolved_flow = flow_lpm if flow_lpm is not None else cal.estimated_flow_lpm
+    resolved_heat_cap = (
+        glycol_heat_cap_wh_per_l_k
+        if glycol_heat_cap_wh_per_l_k is not None
+        else cal.glycol_heat_cap_wh_per_l_k
+    )
 
     if bucket == "raw":
         with conn.cursor() as cur:
@@ -407,8 +619,8 @@ def _query_energy_on_conn(
             heating_only_delta_t_hours=float(row[20] or 0.0),
             total_elec_kwh=total_elec_kwh,
             avg_cop_carnot=_opt_float(row[21]),
-            flow_lpm=flow_lpm,
-            glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+            flow_lpm=resolved_flow,
+            glycol_heat_cap_wh_per_l_k=resolved_heat_cap,
         )
         window_hours = (end_utc - start_utc).total_seconds() / 3600.0
         coverage_pct = (
@@ -506,8 +718,8 @@ def _query_energy_on_conn(
             heating_only_delta_t_hours=b_heat_dt_h,
             total_elec_kwh=b_elec_kwh,
             avg_cop_carnot=b_carnot,
-            flow_lpm=flow_lpm,
-            glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+            flow_lpm=resolved_flow,
+            glycol_heat_cap_wh_per_l_k=resolved_heat_cap,
         )
 
         clipped_start = max(start_utc, b_start)
@@ -548,8 +760,8 @@ def _query_energy_on_conn(
         heating_only_delta_t_hours=total_heat_dt_h,
         total_elec_kwh=total_elec_kwh,
         avg_cop_carnot=_weighted_avg(carnot_weighted_pairs),
-        flow_lpm=flow_lpm,
-        glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+        flow_lpm=resolved_flow,
+        glycol_heat_cap_wh_per_l_k=resolved_heat_cap,
     )
     window_hours = (end_utc - start_utc).total_seconds() / 3600.0
     coverage_pct = (
@@ -657,6 +869,7 @@ class StorageRepository:
         self._connect_fn = connect_fn or psycopg.connect
         self._migrator = migrator or MigrationRunner()
         self._conn: Any | None = None
+        self._leader_conn: Any | None = None
 
     def _get_conn(self) -> Any:
         if self._conn is None or getattr(self._conn, "closed", False):
@@ -678,7 +891,54 @@ class StorageRepository:
                 self._conn.close()
             self._conn = None
 
+    def release_leader_lock(self) -> None:
+        """Close the dedicated leader-lock connection, releasing the session advisory lock."""
+        if self._leader_conn is not None:
+            with contextlib.suppress(Exception):
+                self._leader_conn.close()
+            self._leader_conn = None
+
+    def acquire_leader_lock(self) -> bool:
+        """Acquire the poller leader session advisory lock on a dedicated connection."""
+        self.release_leader_lock()
+        try:
+            conn = self._connect_fn(
+                self._dsn,
+                autocommit=True,
+                connect_timeout=self._connect_timeout_s,
+                options=f"-c statement_timeout={self._statement_timeout_ms}",
+            )
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            raise StorageUnavailableError(f"Leader lock connection failed: {exc}") from exc
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_try_advisory_lock(%s)", (POLLER_LEADER_LOCK_KEY,))
+                row = cur.fetchone()
+            acquired = bool(row and row[0])
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            with contextlib.suppress(Exception):
+                conn.close()
+            raise StorageUnavailableError(f"Leader lock query failed: {exc}") from exc
+        if not acquired:
+            with contextlib.suppress(Exception):
+                conn.close()
+            return False
+        self._leader_conn = conn
+        return True
+
+    def ensure_leader_lock(self) -> bool:
+        """Check leader connection liveness via SELECT 1; reconnect and re-acquire only on drop."""
+        if self._leader_conn is not None and not getattr(self._leader_conn, "closed", False):
+            try:
+                with self._leader_conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                return True
+            except (psycopg.OperationalError, psycopg.InterfaceError):
+                self.release_leader_lock()
+        return self.acquire_leader_lock()
+
     def close(self) -> None:
+        self.release_leader_lock()
         self._reset_conn()
 
     def __enter__(self) -> Self:
@@ -924,6 +1184,233 @@ class StorageRepository:
 
         return int(self._run_db(_op))
 
+    def recover_interrupted_commands(self, now_utc: datetime) -> int:
+        """Unconditionally mark leftover `executing` commands as `failed_interrupted`."""
+        now_u = _ensure_utc(now_utc)
+
+        def _op(conn: Any) -> int:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE control_commands
+                    SET status = 'failed_interrupted',
+                        completed_at = %s,
+                        error_message = 'Poller restarted while command was executing'
+                    WHERE status = 'executing'
+                    RETURNING {_CONTROL_COMMAND_SELECT_COLUMNS}
+                    """,
+                    (now_u,),
+                )
+                rows = [_control_command_row_from_db(r) for r in cur.fetchall()]
+                for cmd in rows:
+                    _insert_audit_event_on_cur(
+                        cur,
+                        ts=now_u,
+                        command_id=cmd.id,
+                        event_type="failed_interrupted",
+                        register_key=cmd.register_key,
+                        fc=cmd.fc,
+                        address=cmd.address,
+                        dry_run=cmd.dry_run,
+                        source=cmd.source,
+                        before_raw=cmd.expected_current_raw,
+                        target_raw=cmd.target_raw,
+                        after_raw=None,
+                        details={"error_message": cmd.error_message},
+                    )
+                return len(rows)
+
+        return int(self._run_db(_op))
+
+    def expire_queued_commands(self, now_utc: datetime) -> int:
+        """Expire all overdue `queued` control commands."""
+
+        def _op(conn: Any) -> int:
+            with conn.transaction(), conn.cursor() as cur:
+                return _expire_queued_commands_on_cur(cur, now_utc)
+
+        return int(self._run_db(_op))
+
+    def claim_next_command(self, now_utc: datetime) -> ControlCommandRow | None:
+        """Atomically claim the oldest non-expired `queued` command using SKIP LOCKED."""
+        now_u = _ensure_utc(now_utc)
+
+        def _op(conn: Any) -> ControlCommandRow | None:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    WITH next_cmd AS (
+                        SELECT id AS command_id
+                        FROM control_commands
+                        WHERE status = 'queued' AND expires_at > %s
+                        ORDER BY created_at ASC, id ASC
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE control_commands c
+                    SET status = 'executing', claimed_at = %s
+                    FROM next_cmd
+                    WHERE c.id = next_cmd.command_id
+                    RETURNING {_CONTROL_COMMAND_SELECT_COLUMNS}
+                    """,
+                    (now_u, now_u),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                cmd = _control_command_row_from_db(row)
+                _insert_audit_event_on_cur(
+                    cur,
+                    ts=now_u,
+                    command_id=cmd.id,
+                    event_type="claimed",
+                    register_key=cmd.register_key,
+                    fc=cmd.fc,
+                    address=cmd.address,
+                    dry_run=cmd.dry_run,
+                    source=cmd.source,
+                    before_raw=cmd.expected_current_raw,
+                    target_raw=cmd.target_raw,
+                    after_raw=None,
+                    details={},
+                )
+                return cmd
+
+        return self._run_db(_op)
+
+    def count_recent_live_writes(
+        self,
+        since_utc: datetime,
+        *,
+        exclude_command_id: int | None = None,
+        include_queued: bool = True,
+        now_utc: datetime | None = None,
+    ) -> int:
+        """Count live commands consuming the rolling hourly EEPROM write budget."""
+        since_u = _ensure_utc(since_utc)
+        now_u = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+
+        def _op(conn: Any) -> int:
+            clauses = [
+                "NOT dry_run",
+                "COALESCE(completed_at, created_at) >= %s",
+            ]
+            params: list[Any] = [since_u]
+            if include_queued:
+                clauses.append(
+                    f"(status IN ({_LIVE_RATE_STATUSES}) AND "
+                    "(status <> 'queued' OR expires_at > %s))"
+                )
+                params.append(now_u)
+            else:
+                clauses.append(
+                    "status IN ('executing', 'succeeded', 'failed_verify_mismatch', "
+                    "'failed_ambiguous')"
+                )
+            if exclude_command_id is not None:
+                clauses.append("id <> %s")
+                params.append(exclude_command_id)
+            where_sql = " AND ".join(clauses)
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT COUNT(*) FROM control_commands WHERE {where_sql}", params)
+                row = cur.fetchone()
+            return int(row[0] or 0) if row is not None else 0
+
+        return int(self._run_db(_op))
+
+    def complete_command(
+        self,
+        command_id: int,
+        status: CommandStatus,
+        completed_at: datetime,
+        *,
+        pre_read_raw: bool | int | None = None,
+        post_read_raw: bool | int | None = None,
+        error_code: int | None = None,
+        error_message: str | None = None,
+        write_latency_ms: float | None = None,
+        verify_latency_ms: float | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> ControlCommandRow:
+        """Persist terminal command status and append the canonical audit log event."""
+        done_u = _ensure_utc(completed_at)
+
+        def _op(conn: Any) -> ControlCommandRow:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE control_commands
+                    SET status = %s,
+                        completed_at = %s,
+                        pre_read_raw = %s,
+                        post_read_raw = %s,
+                        error_code = %s,
+                        error_message = %s,
+                        write_latency_ms = %s,
+                        verify_latency_ms = %s
+                    WHERE id = %s
+                    RETURNING {_CONTROL_COMMAND_SELECT_COLUMNS}
+                    """,
+                    (
+                        status,
+                        done_u,
+                        _opt_jsonb(pre_read_raw),
+                        _opt_jsonb(post_read_raw),
+                        error_code,
+                        error_message,
+                        write_latency_ms,
+                        verify_latency_ms,
+                        command_id,
+                    ),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise StorageUnavailableError(f"Control command {command_id} not found")
+                cmd = _control_command_row_from_db(row)
+
+                if status in ("succeeded", "failed_verify_mismatch", "failed_ambiguous"):
+                    before_raw: bool | int | None = pre_read_raw
+                    after_raw: bool | int | None = post_read_raw
+                elif status in (
+                    "skipped_noop",
+                    "dry_run_ok",
+                    "failed_stale_state",
+                    "failed_modbus",
+                ):
+                    before_raw = (
+                        pre_read_raw if pre_read_raw is not None else cmd.expected_current_raw
+                    )
+                    after_raw = None
+                else:
+                    before_raw = cmd.expected_current_raw
+                    after_raw = None
+
+                merged_details: dict[str, Any] = {
+                    "error_code": error_code,
+                    "error_message": error_message,
+                    "write_latency_ms": write_latency_ms,
+                    "verify_latency_ms": verify_latency_ms,
+                    **(details or {}),
+                }
+                _insert_audit_event_on_cur(
+                    cur,
+                    ts=done_u,
+                    command_id=cmd.id,
+                    event_type=status,  # type: ignore[arg-type]
+                    register_key=cmd.register_key,
+                    fc=cmd.fc,
+                    address=cmd.address,
+                    dry_run=cmd.dry_run,
+                    source=cmd.source,
+                    before_raw=before_raw,
+                    target_raw=cmd.target_raw,
+                    after_raw=after_raw,
+                    details=merged_details,
+                )
+                return cmd
+
+        return self._run_db(_op)
+
     def get_active_calibration(self) -> PowerCalibration:
         return self._run_db(_fetch_active_calibration)
 
@@ -935,8 +1422,8 @@ class StorageRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
-        flow_lpm: float = 16.5,
-        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        flow_lpm: float | None = None,
+        glycol_heat_cap_wh_per_l_k: float | None = None,
     ) -> EnergySummary:
         if tz is not None:
             validate_iana_timezone(tz)

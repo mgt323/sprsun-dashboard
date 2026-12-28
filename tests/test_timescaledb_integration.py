@@ -1164,3 +1164,399 @@ def test_phase4a_settings_endpoint_legacy_and_full_snapshots() -> None:
                     (t_legacy, t_full),
                 )
                 conn.commit()
+
+
+def test_phase4b_migration003_control_queue_cas_ttl_and_calibration() -> None:
+    from pathlib import Path
+
+    from sprsun_monitor.config import ControlConfig, PollerConfig
+    from sprsun_monitor.modbus.control_protocol import MockWritableFW2325Transport
+    from sprsun_monitor.poller.service import TwoTierPoller
+    from sprsun_monitor.registers.loader import load_register_map
+    from sprsun_monitor.storage.control_repository import ControlWriteRepository
+    from sprsun_monitor.storage.models import ControlQueueConflictError, ControlRateLimitError
+
+    dsn = _require_test_dsn()
+    yaml_path = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+    reg_map = load_register_map(yaml_path)
+    heat_reg = reg_map.by_key("heating_setpoint")
+    assert heat_reg is not None
+
+    t0 = datetime(2099, 12, 15, 12, 0, 0, tzinfo=UTC)
+    t_end = t0 + timedelta(hours=2)
+    created_cmd_ids: list[int] = []
+
+    coils = [False] * 60
+    coils[40] = True
+    cfg = [0] * 51
+    cfg[0] = 1
+    cfg[1] = 285
+    base_blocks: dict[str, list[int] | list[bool]] = {
+        "raw_fc01_coils_0_59": coils,
+        "raw_fc01_antileg_109": [False],
+        "raw_fc03_config_0_50": cfg,
+        "raw_fc03_rtc_182_187": [26, 12, 28, 12, 0, 1],
+        "raw_fc03_schedules_218_261": [0] * 44,
+        "raw_fc03_eco_curves_276_296": [0] * 21,
+        "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+        "raw_fc03_eco_tail_336_338": [405, 299, 406],
+        "raw_fc03_timer2_432_459": [0] * 28,
+        "raw_fc03_antileg_471_476": [17026, 0, 1, 8, 0, 11],
+    }
+
+    with StorageRepository(dsn) as repo_a, StorageRepository(dsn) as repo_b:
+        # 1. Migration 003 idempotency
+        repo_a.migrate()
+        assert repo_a.migrate() == []
+        statuses = repo_a.migration_status()
+        assert any(s.version == "003_control_and_calibration.sql" and s.applied for s in statuses)
+
+        with psycopg.connect(dsn) as conn:
+            orig_cal = conn.execute(
+                """
+                SELECT estimated_flow_lpm, glycol_heat_cap_wh_per_l_k, notes, updated_at
+                FROM power_calibration
+                WHERE is_active = TRUE
+                LIMIT 1
+                """
+            ).fetchone()
+            assert orig_cal is not None
+
+        ro_pool = psycopg_pool.ConnectionPool(
+            conninfo=dsn,
+            min_size=1,
+            max_size=2,
+            open=True,
+            kwargs={"autocommit": True, "options": "-c default_transaction_read_only=on"},
+        )
+        rw_pool = psycopg_pool.ConnectionPool(
+            conninfo=dsn,
+            min_size=1,
+            max_size=2,
+            open=True,
+            kwargs={"autocommit": True},
+        )
+        try:
+            # 2. CHECK constraints reject invalid flow and invalid command status
+            with psycopg.connect(dsn) as conn:
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    conn.execute(
+                        "UPDATE power_calibration SET estimated_flow_lpm = 0 WHERE is_active = TRUE"
+                    )
+                conn.rollback()
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    conn.execute(
+                        """
+                        INSERT INTO control_commands (
+                            expires_at, register_key, fc, address, write_fc,
+                            target_value, target_raw, expected_current_raw, status
+                        ) VALUES (%s, 'heating_setpoint', 3, 1, 6, '29', '290', '285', 'invalid')
+                        """,
+                        (t0 + timedelta(seconds=60),),
+                    )
+                conn.rollback()
+
+            # 3. RO pool raises ReadOnlySqlTransaction on control/calibration writes
+            with ro_pool.connection() as ro_conn:
+                with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+                    ro_conn.execute(
+                        """
+                        INSERT INTO control_commands (
+                            expires_at, register_key, fc, address, write_fc,
+                            target_value, target_raw, expected_current_raw, status
+                        ) VALUES (%s, 'heating_setpoint', 3, 1, 6, '29', '290', '285', 'queued')
+                        """,
+                        (t0 + timedelta(seconds=60),),
+                    )
+                with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+                    ro_conn.execute(
+                        "UPDATE power_calibration SET notes = 'blocked' WHERE is_active = TRUE"
+                    )
+
+            # Seed snapshot + synthetic heating telemetry for live/energy recalculation
+            repo_a.persist_batch(
+                [
+                    TelemetryFastRow(
+                        ts=t0,
+                        inlet_temp_c=31.0,
+                        outlet_temp_c=36.0,
+                        outdoor_temp_c=1.0,
+                        hot_water_temp_c=35.0,
+                        discharge_gas_temp_c=68.0,
+                        evaporation_temp_c=-5.0,
+                        comp_act_speed_rps=50.0,
+                        motor_power_kw=1.4,
+                        motor_voltage_v=136,
+                        motor_current_a=5.9,
+                        dc_fan2_feedback_rpm=500,
+                        pump_output_pct=100.0,
+                        candidates={"drive_temp_candidate": 30.0},
+                        raw_fc02_0_14_mask=(1 << 6) | (1 << 8),
+                        valid_hours=0.5,
+                        compressor_run_hours=0.5,
+                        motor_kwh_raw=0.7,
+                        motor_vi_kvah=0.75,
+                        pump_on_hours=0.5,
+                        pump_cubic_hours=0.5,
+                        poll_latency_ms=90.0,
+                    )
+                ],
+                [],
+                [
+                    ConfigSnapshotRow(
+                        ts=t0,
+                        fingerprint="p4b-fp",
+                        reason="startup",
+                        blocks=base_blocks,
+                        diff={},
+                        poll_latency_ms=100.0,
+                    )
+                ],
+            )
+
+            rw_repo = ControlWriteRepository(rw_pool)
+
+            # 4. Separate live vs dry-run active unique indexes + eager overdue expiration
+            live_cmd = rw_repo.enqueue_command(
+                heat_reg,
+                reg_map,
+                target_value=29.0,
+                target_raw=290,
+                expected_current_raw=285,
+                dry_run=False,
+                ttl_s=60,
+                source="test",
+                reason="live-lane",
+                client_host="127.0.0.1",
+                now_utc=t0,
+                max_writes_per_hour=1,
+            )
+            created_cmd_ids.append(live_cmd.id)
+
+            dry_cmd = rw_repo.enqueue_command(
+                heat_reg,
+                reg_map,
+                target_value=29.0,
+                target_raw=290,
+                expected_current_raw=285,
+                dry_run=True,
+                ttl_s=60,
+                source="test",
+                reason="dry-lane",
+                client_host="127.0.0.1",
+                now_utc=t0,
+                max_writes_per_hour=1,
+            )
+            created_cmd_ids.append(dry_cmd.id)
+
+            # The live hourly check runs before the insert. Leave one slot free
+            # to exercise the unique index with the same duplicate command.
+            for budget, expected_error in (
+                (1, ControlRateLimitError),
+                (2, ControlQueueConflictError),
+            ):
+                with pytest.raises(expected_error):
+                    duplicate_cmd = rw_repo.enqueue_command(
+                        heat_reg,
+                        reg_map,
+                        target_value=29.5,
+                        target_raw=295,
+                        expected_current_raw=285,
+                        dry_run=False,
+                        ttl_s=60,
+                        source="test",
+                        reason="dup-live",
+                        client_host="127.0.0.1",
+                        now_utc=t0,
+                        max_writes_per_hour=budget,
+                    )
+                    created_cmd_ids.append(duplicate_cmd.id)
+
+            # Verify Jsonb(None) stored SQL NULL (not JSON 'null')
+            with psycopg.connect(dsn) as conn:
+                null_row = conn.execute(
+                    """
+                    SELECT pre_read_raw IS NULL, post_read_raw IS NULL
+                    FROM control_commands WHERE id = %s
+                    """,
+                    (live_cmd.id,),
+                ).fetchone()
+                assert null_row == (True, True)
+                audit_null = conn.execute(
+                    """
+                    SELECT after_raw IS NULL
+                    FROM control_audit_log WHERE command_id = %s AND event_type = 'enqueued'
+                    """,
+                    (live_cmd.id,),
+                ).fetchone()
+                assert audit_null == (True,)
+
+            # 5. Leader advisory lock exclusion + release on close()
+            assert repo_a.acquire_leader_lock() is True
+            assert repo_b.acquire_leader_lock() is False
+            repo_a.release_leader_lock()
+            assert repo_b.acquire_leader_lock() is True
+            repo_b.release_leader_lock()
+
+            # 6. End-to-end max_writes_per_hour=1 execution without self-counting
+            tx = MockWritableFW2325Transport(sleep_fn=lambda _s: None)
+            poller = TwoTierPoller(
+                tx,
+                reg_map,
+                repo_a,
+                PollerConfig(_env_file=None),  # type: ignore[call-arg]
+                control_cfg=ControlConfig(
+                    _env_file=None,  # type: ignore[call-arg]
+                    enabled=True,
+                    max_writes_per_hour=1,
+                ),
+                retries=0,
+                now_fn=lambda: t0 + timedelta(seconds=5),
+                sleep_fn=lambda _s: None,
+            )
+            poller.startup()
+            done_live = poller.run_control_step()
+            done_dry = poller.run_control_step()
+            poller.close()
+            assert done_live is not None and done_live.status == "succeeded"
+            assert done_live.id == live_cmd.id
+            assert done_dry is not None and done_dry.id == dry_cmd.id
+
+            # Eager expiration unblocks an overdue queued row on the next enqueue
+            with psycopg.connect(dsn) as conn:
+                exp_id = conn.execute(
+                    """
+                    INSERT INTO control_commands (
+                        created_at, expires_at, register_key, fc, address, write_fc,
+                        target_value, target_raw, expected_current_raw, dry_run, source, status
+                    ) VALUES (
+                        %s, %s, 'heating_setpoint', 3, 1, 6,
+                        '29', '290', '290', TRUE, 'test', 'queued'
+                    )
+                    RETURNING id
+                    """,
+                    (t0 - timedelta(minutes=5), t0 - timedelta(minutes=1)),
+                ).fetchone()[0]
+                created_cmd_ids.append(int(exp_id))
+                conn.commit()
+            replacement_dry = rw_repo.enqueue_command(
+                heat_reg,
+                reg_map,
+                target_value=29.0,
+                target_raw=290,
+                expected_current_raw=290,
+                dry_run=True,
+                ttl_s=60,
+                source="test",
+                reason="after-expire",
+                client_host="127.0.0.1",
+                now_utc=t0 + timedelta(seconds=10),
+                max_writes_per_hour=1,
+            )
+            created_cmd_ids.append(replacement_dry.id)
+
+            # 7. Unconditional startup crash recovery (executing -> failed_interrupted)
+            with psycopg.connect(dsn) as conn:
+                exec_id = conn.execute(
+                    """
+                    INSERT INTO control_commands (
+                        created_at, expires_at, register_key, fc, address, write_fc,
+                        target_value, target_raw, expected_current_raw, dry_run, source, status
+                    ) VALUES (
+                        %s, %s, 'heating_setpoint', 3, 1, 6,
+                        '29', '290', '290', FALSE, 'test', 'executing'
+                    )
+                    RETURNING id
+                    """,
+                    (t0, t0 + timedelta(minutes=5)),
+                ).fetchone()[0]
+                created_cmd_ids.append(int(exec_id))
+                conn.commit()
+            assert repo_a.recover_interrupted_commands(t0 + timedelta(seconds=20)) >= 1
+
+            # 8. PUT /api/v1/calibration CAS + AwareDatetime + live/energy recalculation
+            db_cfg = DatabaseConfig(_env_file=None, url=dsn)  # type: ignore[call-arg]
+            api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+            web_app = create_app(api_cfg=api_cfg, db_cfg=db_cfg, now_fn=lambda: t0)
+            with TestClient(web_app) as client:
+                before_en = client.get(
+                    "/api/v1/energy",
+                    params={"start": t0.isoformat(), "end": t_end.isoformat(), "bucket": "raw"},
+                ).json()
+                cur_cal = client.get("/api/v1/calibration").json()
+                # Naive datetime -> 422
+                assert (
+                    client.put(
+                        "/api/v1/calibration",
+                        json={
+                            "patch": {"estimated_flow_lpm": 10.0},
+                            "expected_updated_at": cur_cal["updated_at"].rstrip("Z"),
+                            "confirm": True,
+                        },
+                    ).status_code
+                    == 422
+                )
+                # Stale CAS -> 409
+                assert (
+                    client.put(
+                        "/api/v1/calibration",
+                        json={
+                            "patch": {"estimated_flow_lpm": 10.0},
+                            "expected_updated_at": "2020-01-01T00:00:00Z",
+                            "confirm": True,
+                        },
+                    ).status_code
+                    == 409
+                )
+                # Valid update recalculates live + historical energy immediately
+                upd = client.put(
+                    "/api/v1/calibration",
+                    json={
+                        "patch": {"estimated_flow_lpm": 8.25, "glycol_heat_cap_wh_per_l_k": 1.07},
+                        "expected_updated_at": cur_cal["updated_at"],
+                        "confirm": True,
+                    },
+                )
+                assert upd.status_code == 200
+                after_en = client.get(
+                    "/api/v1/energy",
+                    params={"start": t0.isoformat(), "end": t_end.isoformat(), "bucket": "raw"},
+                ).json()
+                assert after_en["est_thermal_kwh_net"] < before_en["est_thermal_kwh_net"]
+        finally:
+            ro_pool.close()
+            rw_pool.close()
+            with psycopg.connect(dsn) as conn:
+                if created_cmd_ids:
+                    conn.execute(
+                        "DELETE FROM control_audit_log WHERE command_id = ANY(%s)",
+                        (created_cmd_ids,),
+                    )
+                    conn.execute(
+                        "DELETE FROM control_commands WHERE id = ANY(%s)",
+                        (created_cmd_ids,),
+                    )
+                conn.execute(
+                    "DELETE FROM telemetry_fast WHERE ts >= %s AND ts < %s",
+                    (t0, t_end),
+                )
+                conn.execute(
+                    "DELETE FROM config_snapshots WHERE ts >= %s AND ts < %s",
+                    (t0, t_end),
+                )
+                conn.execute(
+                    "DELETE FROM poll_diagnostics WHERE ts >= %s AND ts < %s",
+                    (t0, t_end),
+                )
+                conn.execute(
+                    """
+                    UPDATE power_calibration
+                    SET estimated_flow_lpm = %s,
+                        glycol_heat_cap_wh_per_l_k = %s,
+                        notes = %s,
+                        updated_at = %s
+                    WHERE is_active = TRUE
+                    """,
+                    (orig_cal[0], orig_cal[1], orig_cal[2], orig_cal[3]),
+                )
+                conn.commit()

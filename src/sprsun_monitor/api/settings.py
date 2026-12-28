@@ -19,11 +19,14 @@ from sprsun_monitor.api.schemas import (
     TimerDaySchedule,
     TimezoneSetpointItem,
     VerificationStatus,
+    WritePolicySchema,
 )
 from sprsun_monitor.config import ApiConfig
+from sprsun_monitor.energy.models import PowerCalibration
 from sprsun_monitor.modbus.types import FunctionCode
+from sprsun_monitor.poller.snapshot import build_address_lookup
 from sprsun_monitor.registers.codec import decode_register
-from sprsun_monitor.registers.schema import DataType, PollTier, RegisterDef, RegisterMap
+from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
 from sprsun_monitor.storage.models import SettingsSnapshotData
 
 _DAYS: tuple[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"], ...] = (
@@ -78,24 +81,6 @@ _SCREENS_BY_KEY: dict[str, str] = {
 _RTC_ADDRESS_RANGE = range(182, 188)
 
 
-def _build_address_lookup(
-    blocks: Mapping[str, list[int] | list[bool]],
-    reg_map: RegisterMap,
-) -> tuple[dict[tuple[FunctionCode, int], int | bool], list[str]]:
-    lookup: dict[tuple[FunctionCode, int], int | bool] = {}
-    missing_blocks: list[str] = []
-
-    for bdef in reg_map.raw_blocks_for_tier(PollTier.SLOW):
-        vals = blocks.get(bdef.key)
-        if vals is None or len(vals) < bdef.count:
-            missing_blocks.append(bdef.key)
-            continue
-        for idx in range(bdef.count):
-            lookup[(bdef.fc, bdef.start + idx)] = vals[idx]
-
-    return lookup, missing_blocks
-
-
 def _verification_status(reg: RegisterDef) -> VerificationStatus:
     if reg.verified:
         return "ab_verified"
@@ -109,14 +94,13 @@ def _verification_status(reg: RegisterDef) -> VerificationStatus:
 
 def _control_mode_and_write_flag(
     reg: RegisterDef,
-    status: VerificationStatus,
 ) -> tuple[ControlMode, bool]:
     # RTC (FC03@182..187) and live calculated target (FC03@488) must never be write candidates.
     if (
         reg.fc == FunctionCode.HOLDING_REGISTERS and reg.address in _RTC_ADDRESS_RANGE
     ) or reg.group == "rtc" or reg.key == "active_target_temp_candidate":
         return ("readonly_status", False)
-    return ("modbus", status == "ab_verified")
+    return ("modbus", reg.is_writable)
 
 
 def _decode_param(
@@ -140,7 +124,12 @@ def _decode_param(
         )
 
     status = _verification_status(reg)
-    control_mode, write_candidate = _control_mode_and_write_flag(reg, status)
+    control_mode, write_candidate = _control_mode_and_write_flag(reg)
+    write_policy = (
+        WritePolicySchema(**reg.write_policy.model_dump())
+        if reg.is_writable and reg.write_policy is not None
+        else None
+    )
     screen = _SCREENS_BY_KEY.get(reg.key)
 
     if override_value is not None:
@@ -158,6 +147,7 @@ def _decode_param(
             verification_status=status,
             control_mode=control_mode,
             write_candidate=write_candidate,
+            write_policy=write_policy,
             screen=screen,
             notes=reg.notes,
         )
@@ -180,6 +170,7 @@ def _decode_param(
                 verification_status=status,
                 control_mode=control_mode,
                 write_candidate=write_candidate,
+                write_policy=write_policy,
                 screen=screen,
                 notes=reg.notes,
             )
@@ -216,6 +207,7 @@ def _decode_param(
         verification_status=status,
         control_mode=control_mode,
         write_candidate=write_candidate,
+        write_policy=write_policy,
         screen=screen,
         notes=reg.notes,
     )
@@ -311,7 +303,7 @@ def _extract_firmware_version(
     return reg_map.device.firmware
 
 
-def _build_manual_hardware(api_cfg: ApiConfig) -> list[ManualHardwareSetting]:
+def _build_manual_hardware(calibration: PowerCalibration) -> list[ManualHardwareSetting]:
     return [
         ManualHardwareSetting(
             key="circulation_pump_speed",
@@ -330,14 +322,14 @@ def _build_manual_hardware(api_cfg: ApiConfig) -> list[ManualHardwareSetting]:
         ManualHardwareSetting(
             key="estimated_flow_lpm",
             name="Estimated Hydraulic Flow",
-            value=api_cfg.estimated_flow_lpm,
+            value=calibration.estimated_flow_lpm,
             unit="L/min",
             notes="Used for hydraulic COP estimation at Speed 3.",
         ),
         ManualHardwareSetting(
             key="glycol_heat_capacity",
             name="Working Fluid Heat Capacity (Glycol)",
-            value=api_cfg.glycol_heat_cap_wh_per_l_k,
+            value=calibration.glycol_heat_cap_wh_per_l_k,
             unit="Wh/(L·K)",
             notes="Glycol-water solution across CO loop and upper DHW coil.",
         ),
@@ -360,7 +352,7 @@ def build_settings_response(
     snap = data.snapshot
     has_snapshot = snap is not None
     blocks = snap.blocks if snap is not None else {}
-    lookup, missing_blocks = _build_address_lookup(blocks, reg_map)
+    lookup, missing_blocks = build_address_lookup(blocks, reg_map)
     is_partial_legacy = has_snapshot and bool(missing_blocks)
 
     rtc_params = [
@@ -491,5 +483,5 @@ def build_settings_response(
         is_partial_legacy=is_partial_legacy,
         missing_blocks=missing_blocks,
         groups=groups,
-        manual_hardware=_build_manual_hardware(api_cfg),
+        manual_hardware=_build_manual_hardware(data.calibration),
     )
