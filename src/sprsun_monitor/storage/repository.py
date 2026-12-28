@@ -1240,7 +1240,7 @@ class StorageRepository:
                 cur.execute(
                     f"""
                     WITH next_cmd AS (
-                        SELECT id
+                        SELECT id AS command_id
                         FROM control_commands
                         WHERE status = 'queued' AND expires_at > %s
                         ORDER BY created_at ASC, id ASC
@@ -1250,7 +1250,7 @@ class StorageRepository:
                     UPDATE control_commands c
                     SET status = 'executing', claimed_at = %s
                     FROM next_cmd
-                    WHERE c.id = next_cmd.id
+                    WHERE c.id = next_cmd.command_id
                     RETURNING {_CONTROL_COMMAND_SELECT_COLUMNS}
                     """,
                     (now_u, now_u),

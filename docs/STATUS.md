@@ -3,7 +3,7 @@
 ## 1. Current Snapshot
 
 - **Active branch:** `phase-4b/control-calibration`
-- **Current phase:** Phase 4b backend + CLI complete & offline-verified (ready for user-run `sprsun_test` integration tests and staged `poller api` deploy starting with `SPRSUN_CONTROL_ENABLED=false`)
+- **Current phase:** Phase 4b backend + CLI verified offline and against `sprsun_test`; staged `poller api` deploy starting with `SPRSUN_CONTROL_ENABLED=false` is pending
 - **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) live stack untouched during Phase 4b offline implementation
 - **Last updated:** `2026-12-28`
 
@@ -74,6 +74,11 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-28 — Phase 4b TimescaleDB Integration Verification
+
+- **Fixed:** Separated the hourly-budget and duplicate-queue assertions in the integration test. Renamed the queue claim CTE's `id` alias to remove the ambiguity in `UPDATE … RETURNING`, preserving the atomic claim and its ordering.
+- **Verified:** All six integration tests passed against `sprsun_test` with mock Modbus transport. No live database changes, deployment, or hardware requests.
 
 ### 2026-12-28 — Phase 4b Offline Implementation: Quarantined Write Gate, Control Queue & DB Calibration Editing
 

@@ -1174,7 +1174,7 @@ def test_phase4b_migration003_control_queue_cas_ttl_and_calibration() -> None:
     from sprsun_monitor.poller.service import TwoTierPoller
     from sprsun_monitor.registers.loader import load_register_map
     from sprsun_monitor.storage.control_repository import ControlWriteRepository
-    from sprsun_monitor.storage.models import ControlQueueConflictError
+    from sprsun_monitor.storage.models import ControlQueueConflictError, ControlRateLimitError
 
     dsn = _require_test_dsn()
     yaml_path = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
@@ -1349,21 +1349,28 @@ def test_phase4b_migration003_control_queue_cas_ttl_and_calibration() -> None:
             )
             created_cmd_ids.append(dry_cmd.id)
 
-            with pytest.raises(ControlQueueConflictError):
-                rw_repo.enqueue_command(
-                    heat_reg,
-                    reg_map,
-                    target_value=29.5,
-                    target_raw=295,
-                    expected_current_raw=285,
-                    dry_run=False,
-                    ttl_s=60,
-                    source="test",
-                    reason="dup-live",
-                    client_host="127.0.0.1",
-                    now_utc=t0,
-                    max_writes_per_hour=1,
-                )
+            # The live hourly check runs before the insert. Leave one slot free
+            # to exercise the unique index with the same duplicate command.
+            for budget, expected_error in (
+                (1, ControlRateLimitError),
+                (2, ControlQueueConflictError),
+            ):
+                with pytest.raises(expected_error):
+                    duplicate_cmd = rw_repo.enqueue_command(
+                        heat_reg,
+                        reg_map,
+                        target_value=29.5,
+                        target_raw=295,
+                        expected_current_raw=285,
+                        dry_run=False,
+                        ttl_s=60,
+                        source="test",
+                        reason="dup-live",
+                        client_host="127.0.0.1",
+                        now_utc=t0,
+                        max_writes_per_hour=budget,
+                    )
+                    created_cmd_ids.append(duplicate_cmd.id)
 
             # Verify Jsonb(None) stored SQL NULL (not JSON 'null')
             with psycopg.connect(dsn) as conn:
@@ -1412,7 +1419,8 @@ def test_phase4b_migration003_control_queue_cas_ttl_and_calibration() -> None:
             done_dry = poller.run_control_step()
             poller.close()
             assert done_live is not None and done_live.status == "succeeded"
-            assert done_dry is not None
+            assert done_live.id == live_cmd.id
+            assert done_dry is not None and done_dry.id == dry_cmd.id
 
             # Eager expiration unblocks an overdue queued row on the next enqueue
             with psycopg.connect(dsn) as conn:
