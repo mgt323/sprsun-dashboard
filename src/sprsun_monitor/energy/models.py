@@ -61,6 +61,8 @@ class PowerCalibration(BaseModel):
     backup_heater_w: float = Field(default=3000.0, ge=0.0)
     standby_w: float = Field(default=18.0, ge=0.0)
     default_comp_model: Literal["vi", "direct"] = "vi"
+    estimated_flow_lpm: float = Field(default=16.5, gt=0.0, le=200.0)
+    glycol_heat_cap_wh_per_l_k: float = Field(default=1.07, gt=0.5, le=1.5)
     updated_at: datetime | None = None
     notes: str | None = None
 

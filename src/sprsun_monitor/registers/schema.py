@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from enum import StrEnum
 from typing import Literal
@@ -97,6 +98,21 @@ class DeviceMetadata(BaseModel):
     address_base: Literal[0, 1] = 0
 
 
+class WritePolicy(BaseModel):
+    """Declarative write allowlist bounds for a verified slow-tier single register."""
+
+    enabled: bool = False
+    min_value: float | None = None
+    max_value: float | None = None
+    step: float | None = None
+    allowed_values: list[int] | None = None
+    side_effect_note: str | None = None
+
+
+def _is_close_to_int(val: float, *, tol: float = 1e-6) -> bool:
+    return math.isfinite(val) and abs(val - round(val)) <= tol
+
+
 class RegisterDef(BaseModel):
     """Single canonical Modbus register or coil definition."""
 
@@ -117,6 +133,7 @@ class RegisterDef(BaseModel):
     verified: bool = False
     source: str | None = None
     notes: str | None = None
+    write_policy: WritePolicy | None = None
 
     @field_validator("key")
     @classmethod
@@ -152,6 +169,133 @@ class RegisterDef(BaseModel):
                         f"Register {self.key!r} bit index {bit_index} out of range 0..15"
                     )
         return self
+
+    @model_validator(mode="after")
+    def _validate_write_policy(self) -> RegisterDef:
+        wp = self.write_policy
+        if wp is None or not wp.enabled:
+            return self
+        if not self.verified:
+            raise ValueError(f"Writable register {self.key!r} must have verified=True")
+        if self.poll_tier != PollTier.SLOW:
+            raise ValueError(f"Writable register {self.key!r} must have poll_tier='slow'")
+        if self.fc not in (FunctionCode.COILS, FunctionCode.HOLDING_REGISTERS):
+            raise ValueError(
+                f"Writable register {self.key!r} (FC{int(self.fc):02d}) must use FC01 or FC03"
+            )
+        if self.register_count != 1:
+            raise ValueError(
+                f"Writable register {self.key!r} must occupy exactly 1 register "
+                f"(got {self.register_count})"
+            )
+        if self.group in ("rtc", "metadata"):
+            raise ValueError(
+                f"Writable register {self.key!r} cannot belong to protected group {self.group!r}"
+            )
+        if self.fc == FunctionCode.HOLDING_REGISTERS and (
+            182 <= self.address <= 187 or 325 <= self.address <= 329
+        ):
+            raise ValueError(
+                f"Writable register {self.key!r} targets protected address FC03@{self.address}"
+            )
+
+        if self.data_type == DataType.BOOL:
+            if any(
+                v is not None for v in (wp.min_value, wp.max_value, wp.step, wp.allowed_values)
+            ):
+                raise ValueError(
+                    f"Writable bool register {self.key!r} must not set min/max/step/allowed_values"
+                )
+            return self
+
+        if self.data_type in (DataType.INT16, DataType.UINT16):
+            if wp.allowed_values is not None:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} must not set allowed_values"
+                )
+            if not math.isfinite(self.scale) or self.scale <= 0.0:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} requires finite scale > 0"
+                )
+            if not math.isfinite(self.offset):
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} requires finite offset"
+                )
+            if wp.min_value is None or wp.max_value is None or wp.step is None:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} requires min_value, max_value, step"
+                )
+            if not (
+                math.isfinite(wp.min_value)
+                and math.isfinite(wp.max_value)
+                and math.isfinite(wp.step)
+            ):
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} bounds and step must be finite"
+                )
+            if wp.min_value > wp.max_value:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} requires min_value <= max_value"
+                )
+            if wp.step <= 0.0:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} requires step > 0"
+                )
+
+            raw_min_f = (wp.min_value - self.offset) / self.scale
+            raw_max_f = (wp.max_value - self.offset) / self.scale
+            raw_step_f = wp.step / self.scale
+            if not (
+                _is_close_to_int(raw_min_f)
+                and _is_close_to_int(raw_max_f)
+                and _is_close_to_int(raw_step_f)
+            ):
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} min/max/step must align "
+                    "to the integer register grid within 1e-6"
+                )
+            if round(raw_step_f) < 1:
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} step must be >= 1 raw unit"
+                )
+            raw_min = round(raw_min_f)
+            raw_max = round(raw_max_f)
+            lo_bound, hi_bound = (
+                (-32768, 32767) if self.data_type == DataType.INT16 else (0, 65535)
+            )
+            if not (lo_bound <= raw_min <= hi_bound and lo_bound <= raw_max <= hi_bound):
+                raise ValueError(
+                    f"Writable numeric register {self.key!r} raw range [{raw_min}, {raw_max}] "
+                    f"exceeds {self.data_type.value} bounds [{lo_bound}, {hi_bound}]"
+                )
+            return self
+
+        if self.data_type == DataType.ENUM:
+            if any(v is not None for v in (wp.min_value, wp.max_value, wp.step)):
+                raise ValueError(
+                    f"Writable enum register {self.key!r} must not set min_value/max_value/step"
+                )
+            if not wp.allowed_values:
+                raise ValueError(
+                    f"Writable enum register {self.key!r} requires non-empty allowed_values"
+                )
+            enum_map = self.enum_values or {}
+            for code in wp.allowed_values:
+                if isinstance(code, bool) or code not in enum_map:
+                    raise ValueError(
+                        f"Writable enum register {self.key!r} allowed_value {code!r} "
+                        "is missing from enum_values"
+                    )
+            return self
+
+        raise ValueError(
+            f"Register {self.key!r} with data_type {self.data_type.value!r} cannot be writable"
+        )
+
+    @property
+    def is_writable(self) -> bool:
+        """Return True when this register is explicitly enabled in the write allowlist."""
+        return bool(self.write_policy is not None and self.write_policy.enabled)
 
     @property
     def register_count(self) -> int:
@@ -230,7 +374,20 @@ class RegisterMap(BaseModel):
             if block.key in seen_block_keys:
                 raise ValueError(f"Duplicate raw block key: {block.key!r}")
             seen_block_keys.add(block.key)
+        slow_blocks = [b for b in self.raw_blocks if b.poll_tier == PollTier.SLOW]
+        for reg in self.registers:
+            if reg.is_writable and not any(
+                b.fc == reg.fc and b.start <= reg.address < (b.start + b.count)
+                for b in slow_blocks
+            ):
+                raise ValueError(
+                    f"Writable register {reg.key!r} (FC{int(reg.fc):02d}@{reg.address}) "
+                    "is not covered by any slow-tier raw_block"
+                )
         return self
+
+    def writable_registers(self) -> list[RegisterDef]:
+        return [reg for reg in self.registers if reg.is_writable]
 
     def raw_blocks_for_tier(self, tier: PollTier) -> list[RawBlockDef]:
         return [block for block in self.raw_blocks if block.poll_tier == tier]
