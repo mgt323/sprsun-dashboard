@@ -12,14 +12,20 @@ from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
+import httpx
 import typer
 from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 
 from sprsun_monitor.config import (
+    DEFAULT_COMMAND_TTL_S,
+    MAX_COMMAND_TTL_S,
+    MIN_COMMAND_TTL_S,
     ApiConfig,
+    CliConfig,
     ConnectionConfig,
+    ControlConfig,
     DatabaseConfig,
     PollerConfig,
     ScanRange,
@@ -38,22 +44,23 @@ from sprsun_monitor.discovery.scanner import AdaptiveSafeScanner, ScanOptions
 from sprsun_monitor.energy.integrator import integrate_jsonl_replay
 from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
 from sprsun_monitor.modbus.client import ReadOnlyModbusClient, ReadOnlyTransport
+from sprsun_monitor.modbus.control_protocol import MockWritableFW2325Transport
 from sprsun_monitor.modbus.replay import (
     MockCarelTransport,
-    MockFW2325Transport,
     ReplayTransport,
 )
 from sprsun_monitor.modbus.types import FramerMode, FunctionCode
 from sprsun_monitor.poller.service import TwoTierPoller
 from sprsun_monitor.recording.recorder import JsonlReader, JsonlRecorder, RecordingTransport
+from sprsun_monitor.registers.codec import decode_register, encode_register_value, parse_cli_value
 from sprsun_monitor.registers.importer import import_csv_to_register_map
 from sprsun_monitor.registers.loader import load_register_map, save_register_map
-from sprsun_monitor.registers.schema import RegisterMap
+from sprsun_monitor.registers.schema import DataType, RegisterMap
 from sprsun_monitor.storage.repository import StorageRepository
 
 app = typer.Typer(
     name="sprsun",
-    help="Strictly read-only Modbus TCP discovery toolkit for Sprsun Select CGK-025V3L (Carel).",
+    help="Modbus TCP discovery, monitoring, and gated control toolkit for Sprsun CGK-025V3L.",
     no_args_is_help=True,
 )
 db_app = typer.Typer(
@@ -61,20 +68,101 @@ db_app = typer.Typer(
     help="TimescaleDB schema migration and status commands.",
     no_args_is_help=True,
 )
+control_app = typer.Typer(
+    name="control",
+    help="Inspect and manage the Phase 4b control command queue and audit log.",
+    no_args_is_help=True,
+)
+calibration_app = typer.Typer(
+    name="calibration",
+    help="Inspect and edit DB-backed power and COP calibration constants.",
+    no_args_is_help=True,
+)
 app.add_typer(db_app, name="db")
+app.add_typer(control_app, name="control")
+app.add_typer(calibration_app, name="calibration")
 console = Console()
 
 _SINCE_RE = re.compile(r"^(\d+)([mhd])$")
+_TERMINAL_COMMAND_STATUSES = frozenset(
+    {
+        "succeeded",
+        "dry_run_ok",
+        "skipped_noop",
+        "cancelled",
+        "expired",
+        "rejected_disabled",
+        "rejected_rate_limit",
+        "failed_stale_state",
+        "failed_validation",
+        "failed_modbus",
+        "failed_verify_mismatch",
+        "failed_ambiguous",
+        "failed_interrupted",
+    }
+)
+_OK_TERMINAL_STATUSES = frozenset({"succeeded", "dry_run_ok", "skipped_noop"})
+_CALIBRATION_FLOAT_FIELDS = frozenset(
+    {
+        "inverter_efficiency",
+        "motor_pf",
+        "inverter_active_overhead_w",
+        "fan_idle_w",
+        "fan_max_w",
+        "fan_ref_rpm",
+        "pump_min_w",
+        "pump_var_w",
+        "chassis_heater_w",
+        "crank_heater_w",
+        "backup_heater_w",
+        "standby_w",
+        "estimated_flow_lpm",
+        "glycol_heat_cap_wh_per_l_k",
+    }
+)
+_CALIBRATION_EDITABLE_FIELDS = _CALIBRATION_FLOAT_FIELDS | {"default_comp_model"}
 
 
-def _parse_panel_readings(panel_items: list[str] | None) -> dict[str, str]:
+def _parse_kv_pairs(items: list[str] | None, option_name: str) -> dict[str, str]:
     parsed: dict[str, str] = {}
-    for item in panel_items or []:
+    for item in items or []:
         if "=" not in item:
-            raise typer.BadParameter(f"Expected --panel key=value, got {item!r}")
+            raise typer.BadParameter(f"Expected {option_name} key=value, got {item!r}")
         key, val = item.split("=", maxsplit=1)
         parsed[key.strip()] = val.strip()
     return parsed
+
+
+def _parse_panel_readings(panel_items: list[str] | None) -> dict[str, str]:
+    return _parse_kv_pairs(panel_items, "--panel")
+
+
+def _resolve_api_url(api_url: str | None) -> str:
+    base = api_url.strip() if api_url is not None else CliConfig().api_url.strip()
+    return base.rstrip("/")
+
+
+def _make_api_client(base_url: str, *, timeout_s: float = 10.0) -> httpx.Client:
+    return httpx.Client(base_url=base_url, timeout=timeout_s)
+
+
+def _extract_api_error(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+        if isinstance(data, dict) and "detail" in data:
+            return str(data["detail"])
+    except Exception:
+        pass
+    return resp.text or f"HTTP {resp.status_code}"
+
+
+def _fail_for_http_response(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    detail = _extract_api_error(resp)
+    console.print(f"[red]API error (HTTP {resp.status_code}):[/red] {detail}")
+    code = 2 if 400 <= resp.status_code < 500 else 1
+    raise typer.Exit(code=code)
 
 
 def _parse_ignore_specs(ignore_items: list[str] | None) -> set[tuple[FunctionCode, int]]:
@@ -919,10 +1007,14 @@ def poll(
         }
     )
 
-    transport: ReadOnlyTransport = (
-        MockFW2325Transport()
-        if mock
-        else ReadOnlyModbusClient(
+    control_cfg = ControlConfig()
+    transport: ReadOnlyTransport
+    if mock:
+        transport = MockWritableFW2325Transport()
+    else:
+        from sprsun_monitor.modbus.write_gate import ControlledModbusClient
+
+        transport = ControlledModbusClient(
             host=cfg.host,
             port=cfg.port,
             unit_id=cfg.unit_id,
@@ -930,7 +1022,6 @@ def poll(
             timeout_ms=cfg.timeout_ms,
             delay_ms=cfg.delay_ms,
         )
-    )
 
     repo: StorageRepository | None = None
     if not dry_run:
@@ -948,6 +1039,7 @@ def poll(
                 reg_map,
                 repo,
                 poll_cfg,
+                control_cfg=control_cfg,
                 retries=cfg.retries,
             )
             if once:
@@ -1260,3 +1352,657 @@ def energy(
         return
 
     _render_energy_tables(summary, tz=validated_tz)
+
+
+# =========================================================================
+# Phase 4b Control & Calibration Commands (`sprsun set`, `control`, `calibration`)
+# =========================================================================
+
+
+def _render_preview_table(preview: dict[str, object]) -> Table:
+    table = Table(title="Control Change Preview")
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("Register", f"{preview['register_key']} ({preview['name']})")
+    table.add_row(
+        "Address",
+        f"FC{int(preview['write_fc']):02d} @ {preview['address']} "  # type: ignore[arg-type]
+        f"(read FC{int(preview['fc']):02d})",  # type: ignore[arg-type]
+    )
+    unit = f" {preview['unit']}" if preview.get("unit") else ""
+    table.add_row(
+        "Value",
+        f"{preview['current_value']}{unit} -> {preview['target_value']}{unit}",
+    )
+    table.add_row(
+        "Raw Wire",
+        f"{preview['current_raw']} -> {preview['target_raw']}",
+    )
+    table.add_row("No-Op", str(preview["is_noop"]))
+    table.add_row("Dry Run", str(preview["dry_run"]))
+    table.add_row("Control Enabled", str(preview["control_enabled"]))
+    if preview.get("snapshot_age_s") is not None:
+        table.add_row("Snapshot Age", f"{preview['snapshot_age_s']} s")
+    warnings = preview.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        table.add_row("Warnings", "\n".join(str(w) for w in warnings))
+    return table
+
+
+def _handle_set_mock(
+    register_key: str,
+    raw_value: str,
+    *,
+    registers: Path | None,
+    dry_run: bool,
+    yes: bool,
+    locked: bool,
+    json_out: bool,
+) -> None:
+    cfg = _build_config(None, None, None, None, None, None, None, registers)
+    reg_map = load_register_map(cfg.registers_path)
+    reg = reg_map.by_key(register_key)
+    if reg is None or not reg.is_writable:
+        console.print(f"[red]Register {register_key!r} is not in the writable allowlist.[/red]")
+        raise typer.Exit(code=2)
+
+    try:
+        parsed_val = parse_cli_value(reg.data_type, raw_value, enum_values=reg.enum_values)
+        target_raw = encode_register_value(reg, parsed_val)
+    except ValueError as exc:
+        console.print(f"[red]Invalid value:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    tx = MockWritableFW2325Transport(sleep_fn=lambda _s: None)
+    cur_res = tx.read_fc(reg.fc, reg.address, 1)
+    assert cur_res.ok and cur_res.values
+    current_raw = (
+        bool(cur_res.values[0]) if reg.fc == FunctionCode.COILS else int(cur_res.values[0])
+    )
+    current_val = decode_register(reg, [current_raw]).value
+    control_enabled = not locked
+
+    preview = {
+        "register_key": reg.key,
+        "name": reg.name,
+        "fc": int(reg.fc),
+        "address": reg.address,
+        "write_fc": 5 if reg.fc == FunctionCode.COILS else 6,
+        "unit": reg.unit,
+        "current_value": current_val,
+        "target_value": parsed_val,
+        "current_raw": current_raw,
+        "target_raw": target_raw,
+        "is_noop": (type(current_raw) is type(target_raw) and current_raw == target_raw),
+        "dry_run": dry_run,
+        "control_enabled": control_enabled,
+        "warnings": (
+            ["Mock mode: no hardware or database touched."]
+            + (
+                [reg.write_policy.side_effect_note]
+                if reg.write_policy and reg.write_policy.side_effect_note
+                else []
+            )
+        ),
+    }
+    if not json_out:
+        console.print(_render_preview_table(preview))
+
+    if not dry_run and not control_enabled:
+        console.print("[red]Control writes are disabled (--locked).[/red]")
+        raise typer.Exit(code=2)
+
+    if not yes and not typer.confirm("Proceed with mock write?", default=False):
+        console.print("[yellow]Cancelled.[/yellow]")
+        raise typer.Exit(code=0)
+
+    result = tx.execute_gated_write(
+        reg,
+        target_raw,
+        current_raw,
+        dry_run=dry_run,
+        control_enabled=control_enabled,
+        post_write_settle_ms=0,
+    )
+    if json_out:
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+    else:
+        console.print(
+            f"[bold]Result:[/bold] {result.status} "
+            f"(pre={result.pre_read_raw}, post={result.post_read_raw})"
+        )
+    if result.status in _OK_TERMINAL_STATUSES:
+        raise typer.Exit(code=0)
+    raise typer.Exit(code=1)
+
+
+def _best_effort_cancel(client: httpx.Client, command_id: int) -> dict[str, object] | None:
+    try:
+        cancel_resp = client.post(f"/api/v1/control/commands/{command_id}/cancel")
+        if cancel_resp.status_code == 409:
+            detail_resp = client.get(f"/api/v1/control/commands/{command_id}")
+            if detail_resp.is_success:
+                return dict(detail_resp.json())
+        elif cancel_resp.is_success:
+            return {"command": cancel_resp.json(), "events": []}
+    except httpx.HTTPError:
+        pass
+    return None
+
+
+@app.command(name="set")
+def set_register(
+    register_key: Annotated[str, typer.Argument(help="Allowlisted register key.")],
+    value: Annotated[str, typer.Argument(help="Target logical value.")],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Queue dry run (pre-read only, zero write PDUs).")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Skip interactive confirmation.")] = False,
+    ttl: Annotated[
+        int,
+        typer.Option(
+            "--ttl",
+            min=MIN_COMMAND_TTL_S,
+            max=MAX_COMMAND_TTL_S,
+            help="Command TTL (s).",
+        ),
+    ] = DEFAULT_COMMAND_TTL_S,
+    reason: Annotated[str | None, typer.Option("--reason", help="Optional audit reason.")] = None,
+    api_url: Annotated[str | None, typer.Option("--api-url", help="Control API base URL.")] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--no-wait", help="Poll until terminal command status.")
+    ] = True,
+    wait_timeout: Annotated[
+        float, typer.Option("--wait-timeout", help="Wait timeout in seconds.")
+    ] = float(DEFAULT_COMMAND_TTL_S),
+    json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    mock: Annotated[
+        bool, typer.Option("--mock", help="Run offline against MockWritableFW2325Transport.")
+    ] = False,
+    locked: Annotated[
+        bool, typer.Option("--locked", help="With --mock, simulate SPRSUN_CONTROL_ENABLED=false.")
+    ] = False,
+    registers: Annotated[Path | None, typer.Option("--registers")] = None,
+) -> None:
+    """Preview, confirm, and enqueue a gated setpoint/coil change via the control API."""
+    if mock:
+        _handle_set_mock(
+            register_key,
+            value,
+            registers=registers,
+            dry_run=dry_run,
+            yes=yes,
+            locked=locked,
+            json_out=json_out,
+        )
+        return
+
+    base_url = _resolve_api_url(api_url)
+    cfg = _build_config(None, None, None, None, None, None, None, registers)
+
+    try:
+        with _make_api_client(base_url) as client:
+            # Resolve data_type / enum_values locally if available; else query /control/status.
+            data_type: DataType | None = None
+            enum_values: dict[int, str] | None = None
+            if cfg.registers_path.exists():
+                reg_map = load_register_map(cfg.registers_path)
+                local_reg = reg_map.by_key(register_key)
+                if local_reg is not None:
+                    data_type = local_reg.data_type
+                    enum_values = local_reg.enum_values
+            if data_type is None:
+                st_resp = client.get("/api/v1/control/status")
+                _fail_for_http_response(st_resp)
+                allowlist = st_resp.json().get("allowlist", [])
+                match = next(
+                    (item for item in allowlist if item.get("register_key") == register_key),
+                    None,
+                )
+                if match is None:
+                    console.print(
+                        f"[red]Register {register_key!r} is not in the writable allowlist.[/red]"
+                    )
+                    raise typer.Exit(code=2)
+                data_type = DataType(match["data_type"])
+                raw_enums = match.get("enum_values")
+                enum_values = (
+                    {int(k): str(v) for k, v in raw_enums.items()}
+                    if isinstance(raw_enums, dict)
+                    else None
+                )
+
+            try:
+                parsed_value = parse_cli_value(data_type, value, enum_values=enum_values)
+            except ValueError as exc:
+                console.print(f"[red]Invalid value:[/red] {exc}")
+                raise typer.Exit(code=2) from exc
+
+            prev_resp = client.post(
+                "/api/v1/control/preview",
+                json={
+                    "register_key": register_key,
+                    "value": parsed_value,
+                    "dry_run": dry_run,
+                },
+            )
+            _fail_for_http_response(prev_resp)
+            preview = prev_resp.json()
+
+            if not json_out:
+                console.print(_render_preview_table(preview))
+
+            if not dry_run and not preview["control_enabled"]:
+                console.print(
+                    "[red]Control writes are disabled (SPRSUN_CONTROL_ENABLED=false).[/red]"
+                )
+                raise typer.Exit(code=2)
+
+            if not yes and not typer.confirm("Proceed with write?", default=False):
+                console.print("[yellow]Cancelled.[/yellow]")
+                raise typer.Exit(code=0)
+
+            enqueue_resp = client.post(
+                "/api/v1/control/commands",
+                json={
+                    "register_key": register_key,
+                    "value": parsed_value,
+                    "expected_current_raw": preview["expected_current_raw"],
+                    "confirm": True,
+                    "dry_run": dry_run,
+                    "ttl_s": ttl,
+                    "source": "cli",
+                    "reason": reason,
+                },
+            )
+            _fail_for_http_response(enqueue_resp)
+            cmd = enqueue_resp.json()
+            cmd_id = int(cmd["id"])
+
+            if not wait:
+                if json_out:
+                    typer.echo(json.dumps(cmd, indent=2))
+                else:
+                    console.print(f"[green]Queued command #{cmd_id}[/green] status={cmd['status']}")
+                raise typer.Exit(code=0)
+
+            deadline = time.monotonic() + max(0.0, wait_timeout)
+            try:
+                while True:
+                    detail_resp = client.get(f"/api/v1/control/commands/{cmd_id}")
+                    _fail_for_http_response(detail_resp)
+                    detail = detail_resp.json()
+                    status = detail["command"]["status"]
+                    if status in _TERMINAL_COMMAND_STATUSES:
+                        if json_out:
+                            typer.echo(json.dumps(detail, indent=2))
+                        else:
+                            c = detail["command"]
+                            console.print(
+                                f"[bold]Command #{cmd_id}:[/bold] {status} "
+                                f"(pre={c.get('pre_read_raw')}, post={c.get('post_read_raw')})"
+                            )
+                        raise typer.Exit(code=0 if status in _OK_TERMINAL_STATUSES else 1)
+
+                    if time.monotonic() >= deadline:
+                        final = _best_effort_cancel(client, cmd_id)
+                        if json_out and final is not None:
+                            typer.echo(json.dumps(final, indent=2))
+                        else:
+                            final_status = (
+                                final["command"]["status"]
+                                if final and "command" in final
+                                else "timeout"
+                            )
+                            console.print(
+                                f"[red]Timed out waiting for command #{cmd_id}; "
+                                f"status={final_status}[/red]"
+                            )
+                        raise typer.Exit(code=1)
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                final = _best_effort_cancel(client, cmd_id)
+                final_status = (
+                    final["command"]["status"] if final and "command" in final else "interrupted"
+                )
+                console.print(
+                    f"[yellow]Interrupted waiting for command #{cmd_id}; "
+                    f"status={final_status}[/yellow]"
+                )
+                raise typer.Exit(code=1) from None
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@control_app.command(name="status")
+def control_status(
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show control kill-switch, poller health, budgets, and allowlisted registers."""
+    base_url = _resolve_api_url(api_url)
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.get("/api/v1/control/status")
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    console.print(
+        f"[bold]Control Enabled:[/bold] {data['control_enabled']}  "
+        f"[bold]Poller Alive:[/bold] {data['poller_alive']}  "
+        f"[bold]Pending:[/bold] {data['pending_count']}  "
+        f"[bold]Live Budget:[/bold] {data['writes_last_hour']}/{data['max_writes_per_hour']}  "
+        f"[bold]Dry-Run Budget:[/bold] {data['dry_runs_last_hour']}/{data['max_dry_runs_per_hour']}"
+    )
+    table = Table(title=f"Writable Allowlist ({len(data['allowlist'])} registers)")
+    table.add_column("Key", style="bold")
+    table.add_column("Write FC@Addr", no_wrap=True)
+    table.add_column("Type")
+    table.add_column("Bounds / Notes")
+    for item in data["allowlist"]:
+        wp = item["write_policy"]
+        bounds = (
+            f"{wp['min_value']}..{wp['max_value']} (step {wp['step']})"
+            if wp.get("min_value") is not None
+            else (f"enum {wp['allowed_values']}" if wp.get("allowed_values") else "bool")
+        )
+        table.add_row(
+            item["register_key"],
+            f"FC{item['write_fc']:02d}@{item['address']}",
+            item["data_type"],
+            bounds,
+        )
+    console.print(table)
+
+
+@control_app.command(name="list")
+def control_list(
+    status: Annotated[str | None, typer.Option("--status")] = None,
+    key: Annotated[str | None, typer.Option("--key")] = None,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List recent control commands."""
+    base_url = _resolve_api_url(api_url)
+    params: dict[str, object] = {"limit": limit}
+    if status is not None:
+        params["status"] = status
+    if key is not None:
+        params["register_key"] = key
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.get("/api/v1/control/commands", params=params)
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    table = Table(title=f"Control Commands ({len(data['items'])})")
+    table.add_column("ID", justify="right")
+    table.add_column("Register", style="bold")
+    table.add_column("Status")
+    table.add_column("Dry", justify="center")
+    table.add_column("Target Raw", justify="right")
+    table.add_column("Created")
+    for item in data["items"]:
+        table.add_row(
+            str(item["id"]),
+            item["register_key"],
+            item["status"],
+            "yes" if item["dry_run"] else "no",
+            str(item["target_raw"]),
+            str(item["created_at"]),
+        )
+    console.print(table)
+
+
+@control_app.command(name="show")
+def control_show(
+    command_id: Annotated[int, typer.Argument(help="Command ID.")],
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show details and audit timeline for one command."""
+    base_url = _resolve_api_url(api_url)
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.get(f"/api/v1/control/commands/{command_id}")
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    cmd = data["command"]
+    console.print(
+        f"[bold]Command #{cmd['id']}:[/bold] {cmd['register_key']} "
+        f"status={cmd['status']} dry_run={cmd['dry_run']} "
+        f"expected={cmd['expected_current_raw']} target={cmd['target_raw']} "
+        f"pre={cmd['pre_read_raw']} post={cmd['post_read_raw']}"
+    )
+    table = Table(title="Audit Events")
+    table.add_column("TS")
+    table.add_column("Event", style="bold")
+    table.add_column("Before")
+    table.add_column("Target")
+    table.add_column("After")
+    for ev in data["events"]:
+        table.add_row(
+            str(ev["ts"]),
+            ev["event_type"],
+            str(ev["before_raw"]),
+            str(ev["target_raw"]),
+            str(ev["after_raw"]),
+        )
+    console.print(table)
+
+
+@control_app.command(name="cancel")
+def control_cancel(
+    command_id: Annotated[int, typer.Argument(help="Command ID to cancel.")],
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Cancel a queued control command."""
+    base_url = _resolve_api_url(api_url)
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.post(f"/api/v1/control/commands/{command_id}/cancel")
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    console.print(f"[green]Cancelled command #{data['id']}[/green] status={data['status']}")
+
+
+@control_app.command(name="audit")
+def control_audit(
+    limit: Annotated[int, typer.Option("--limit", min=1, max=500)] = 30,
+    key: Annotated[str | None, typer.Option("--key")] = None,
+    event_type: Annotated[str | None, typer.Option("--event-type")] = None,
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show immutable control audit log entries."""
+    base_url = _resolve_api_url(api_url)
+    params: dict[str, object] = {"limit": limit}
+    if key is not None:
+        params["register_key"] = key
+    if event_type is not None:
+        params["event_type"] = event_type
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.get("/api/v1/control/audit", params=params)
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    table = Table(title=f"Control Audit Log ({len(data['items'])})")
+    table.add_column("TS")
+    table.add_column("Cmd ID", justify="right")
+    table.add_column("Event", style="bold")
+    table.add_column("Register")
+    table.add_column("Before -> After")
+    for ev in data["items"]:
+        table.add_row(
+            str(ev["ts"]),
+            str(ev["command_id"]),
+            ev["event_type"],
+            ev["register_key"],
+            f"{ev['before_raw']} -> {ev['after_raw']}",
+        )
+    console.print(table)
+
+
+@calibration_app.command(name="show")
+def calibration_show(
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show active DB-backed power and COP thermal calibration constants."""
+    base_url = _resolve_api_url(api_url)
+    try:
+        with _make_api_client(base_url) as client:
+            resp = client.get("/api/v1/calibration")
+            _fail_for_http_response(resp)
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    table = Table(title=f"Active Calibration ({data.get('name')})")
+    table.add_column("Key", style="bold")
+    table.add_column("Value", justify="right")
+    for key, val in data.items():
+        table.add_row(str(key), str(val))
+    console.print(table)
+
+
+@calibration_app.command(name="set")
+def calibration_set(
+    set_items: Annotated[
+        list[str] | None, typer.Option("--set", help="Repeatable key=value calibration update.")
+    ] = None,
+    notes: Annotated[str | None, typer.Option("--notes", help="Set calibration notes.")] = None,
+    clear_notes: Annotated[
+        bool, typer.Option("--clear-notes", help="Clear calibration notes (set to null).")
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Skip interactive confirmation.")] = False,
+    api_url: Annotated[str | None, typer.Option("--api-url")] = None,
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Diff, confirm, and update active DB-backed power/COP calibration constants."""
+    if notes is not None and clear_notes:
+        console.print("[red]Cannot combine --notes and --clear-notes.[/red]")
+        raise typer.Exit(code=2)
+
+    try:
+        kv = _parse_kv_pairs(set_items, "--set")
+    except typer.BadParameter as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
+
+    patch: dict[str, object] = {}
+    for key, raw_val in kv.items():
+        if key not in _CALIBRATION_EDITABLE_FIELDS:
+            console.print(f"[red]Unknown calibration key:[/red] {key!r}")
+            raise typer.Exit(code=2)
+        if key == "default_comp_model":
+            norm = raw_val.lower()
+            if norm not in ("vi", "direct"):
+                console.print(f"[red]Invalid default_comp_model {raw_val!r} (vi|direct).[/red]")
+                raise typer.Exit(code=2)
+            patch[key] = norm
+        else:
+            try:
+                patch[key] = float(raw_val)
+            except ValueError as exc:
+                console.print(f"[red]Invalid float for {key!r}:[/red] {raw_val!r}")
+                raise typer.Exit(code=2) from exc
+
+    if clear_notes:
+        patch["notes"] = None
+    elif notes is not None:
+        patch["notes"] = notes
+
+    if not patch:
+        console.print(
+            "[red]No calibration fields provided (--set / --notes / --clear-notes).[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    base_url = _resolve_api_url(api_url)
+    try:
+        with _make_api_client(base_url) as client:
+            cur_resp = client.get("/api/v1/calibration")
+            _fail_for_http_response(cur_resp)
+            current = cur_resp.json()
+            expected_updated_at = current.get("updated_at")
+            if expected_updated_at is None:
+                console.print("[red]Active calibration has no updated_at timestamp.[/red]")
+                raise typer.Exit(code=1)
+
+            if not json_out:
+                table = Table(title="Calibration Update Diff")
+                table.add_column("Field", style="bold")
+                table.add_column("Current", justify="right")
+                table.add_column("Proposed", justify="right", style="green")
+                for k, new_v in patch.items():
+                    table.add_row(k, str(current.get(k)), str(new_v))
+                console.print(table)
+
+            if not yes and not typer.confirm("Apply calibration update?", default=False):
+                console.print("[yellow]Cancelled.[/yellow]")
+                raise typer.Exit(code=0)
+
+            put_resp = client.put(
+                "/api/v1/calibration",
+                json={
+                    "patch": patch,
+                    "expected_updated_at": expected_updated_at,
+                    "confirm": True,
+                },
+            )
+            _fail_for_http_response(put_resp)
+            updated = put_resp.json()
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Connection error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(updated, indent=2))
+    else:
+        console.print(f"[green]Calibration updated[/green] updated_at={updated.get('updated_at')}")
