@@ -146,4 +146,8 @@ export class ApiClient {
   getConfigSnapshots(params = {}) {
     return this.get("snapshots", "/api/v1/config-snapshots", params);
   }
+
+  getSettings() {
+    return this.get("settings", "/api/v1/settings");
+  }
 }

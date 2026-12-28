@@ -1839,4 +1839,129 @@ export class DashboardCharts {
         ],
       });
   }
+
+  renderEcoCurve(curvesSection, { tz = "UTC" } = {}) {
+    const chart = this._ensure("ecoCurve", "chart-eco-curve");
+    if (!chart) return;
+    const theme = themeColors();
+    const fmt = createLocaleTimeFormatter(tz);
+    const heatPts = (curvesSection?.heat || [])
+      .filter((p) => p.x_c !== null && p.x_c !== undefined && p.y_c !== null && p.y_c !== undefined)
+      .map((p) => [p.x_c, p.y_c])
+      .sort((a, b) => a[0] - b[0]);
+
+    if (heatPts.length === 0) {
+      this._setOption(chart, {
+        animation: false,
+        title: {
+          text: t("settings.curveEmpty"),
+          left: "center",
+          top: "middle",
+          textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+        },
+        xAxis: { type: "value", show: false },
+        yAxis: { type: "value", show: false },
+        series: [],
+      });
+      return;
+    }
+
+    const live = curvesSection?.live_operating_point || {};
+    const hasLive =
+      live.outdoor_temp_c !== null &&
+      live.outdoor_temp_c !== undefined &&
+      live.active_target_temp_c !== null &&
+      live.active_target_temp_c !== undefined;
+
+    const liveData = hasLive ? [[live.outdoor_temp_c, live.active_target_temp_c]] : [];
+    const xs = [...heatPts.map((p) => p[0]), ...liveData.map((p) => p[0])];
+    const ys = [...heatPts.map((p) => p[1]), ...liveData.map((p) => p[1])];
+    const xPad = Math.max(1, (Math.max(...xs) - Math.min(...xs)) * 0.12);
+    const yPad = Math.max(0.5, (Math.max(...ys) - Math.min(...ys)) * 0.18);
+
+    const series = [
+      {
+        id: "eco-heat-curve",
+        name: t("settings.curveHeat"),
+        type: "line",
+        smooth: false,
+        symbol: "circle",
+        symbolSize: 8,
+        lineStyle: { width: 2.5, color: PALETTE.outdoor },
+        itemStyle: { color: PALETTE.outdoor },
+        data: heatPts,
+      },
+    ];
+
+    if (hasLive) {
+      series.push({
+        id: "eco-live-point",
+        name: t("settings.curveLivePoint"),
+        type: "scatter",
+        symbol: "diamond",
+        symbolSize: 14,
+        itemStyle: {
+          color: PALETTE.outlet,
+          borderColor: cssVar("--surface"),
+          borderWidth: 2,
+        },
+        z: 5,
+        data: liveData,
+      });
+    }
+
+    this._setOption(chart, {
+      animation: false,
+      title: { show: false },
+      tooltip: {
+        trigger: "item",
+        backgroundColor: theme.tooltipBg,
+        borderColor: theme.tooltipBorder,
+        textStyle: { color: theme.text, fontSize: 12 },
+        formatter: (params) => {
+          const [xVal, yVal] = Array.isArray(params.value) ? params.value : [null, null];
+          if (params.seriesId === "eco-live-point") {
+            const tsLine = live.ts ? `<br>${escapeHtml(fmt.full(Date.parse(live.ts)))}` : "";
+            return (
+              `<strong>${escapeHtml(t("settings.curveLivePoint"))}</strong>${tsLine}` +
+              `<br>${escapeHtml(t("settings.curveB3Source"))}: <strong>${formatUnit(xVal, 1, "°C")}</strong>` +
+              `<br>${escapeHtml(t("settings.targetShort"))}: <strong>${formatUnit(yVal, 1, "°C")}</strong>`
+            );
+          }
+          return (
+            `<strong>${escapeHtml(t("settings.curveHeat"))}</strong>` +
+            `<br>${escapeHtml(t("settings.curveB3Source"))}: <strong>${formatUnit(xVal, 1, "°C")}</strong>` +
+            `<br>${escapeHtml(t("settings.curveYAxis"))}: <strong>${formatUnit(yVal, 1, "°C")}</strong>`
+          );
+        },
+      },
+      legend: {
+        type: "scroll",
+        top: 0,
+        textStyle: { color: theme.muted, fontSize: 11 },
+      },
+      grid: { left: 52, right: 24, top: 40, bottom: 44 },
+      xAxis: {
+        type: "value",
+        name: t("settings.curveXAxis"),
+        nameLocation: "middle",
+        nameGap: 26,
+        min: Math.floor(Math.min(...xs) - xPad),
+        max: Math.ceil(Math.max(...xs) + xPad),
+        nameTextStyle: { color: theme.muted, fontSize: 11 },
+        axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 1)}°` },
+        splitLine: { lineStyle: { color: theme.gridLine } },
+      },
+      yAxis: {
+        type: "value",
+        name: t("settings.curveYAxis"),
+        min: Math.floor((Math.min(...ys) - yPad) * 2) / 2,
+        max: Math.ceil((Math.max(...ys) + yPad) * 2) / 2,
+        nameTextStyle: { color: theme.muted, fontSize: 11 },
+        axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 1)}°` },
+        splitLine: { lineStyle: { color: theme.gridLine } },
+      },
+      series,
+    });
+  }
 }

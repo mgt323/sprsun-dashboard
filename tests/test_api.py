@@ -759,6 +759,8 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert index_res.headers.get("cache-control") == "no-cache"
     assert '<html lang="pl">' in index_res.text
     assert "/static/i18n.js" in index_res.text
+    assert "/static/settings.js" in index_res.text
+    assert 'data-tab="settings"' in index_res.text
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
     vendor_res = client.get("/static/vendor/echarts.min.js")
@@ -769,6 +771,11 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     app_js = client.get("/static/app.js")
     assert app_js.status_code == 200
     assert app_js.headers.get("cache-control") == "no-cache"
+
+    settings_js = client.get("/static/settings.js")
+    assert settings_js.status_code == 200
+    assert settings_js.headers.get("cache-control") == "no-cache"
+    assert "renderSettings" in settings_js.text
 
     i18n_js = client.get("/static/i18n.js")
     assert i18n_js.status_code == 200
