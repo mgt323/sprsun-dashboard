@@ -53,14 +53,19 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         assert rtc_reg.poll_tier == PollTier.SLOW
 
     # Promoted registers must be in fast tier; no active FW 2325 registers remain in medium.
-    for fast_key in ("outdoor_temp", "hot_water_temp", "drive_temp_candidate"):
+    for fast_key in (
+        "outdoor_temp",
+        "hot_water_temp",
+        "drive_temp_candidate",
+        "active_target_temp_candidate",
+    ):
         fast_reg = reg_map.by_key(fast_key)
         assert fast_reg is not None
         assert fast_reg.poll_tier == PollTier.FAST
     assert reg_map.registers_for_tier(PollTier.MEDIUM) == []
 
-    # Raw capture blocks: 2 fast, 3 slow.
-    assert len(reg_map.raw_blocks) == 5
+    # Raw capture blocks: 2 fast, 10 slow.
+    assert len(reg_map.raw_blocks) == 12
     assert [b.key for b in reg_map.raw_blocks_for_tier(PollTier.FAST)] == [
         "raw_fc02_io_0_14",
         "raw_fc02_status_178_186",
@@ -69,6 +74,13 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         "raw_fc03_config_0_50",
         "raw_fc03_fw_325_329",
         "raw_fc01_coils_0_59",
+        "raw_fc01_antileg_109",
+        "raw_fc03_rtc_182_187",
+        "raw_fc03_schedules_218_261",
+        "raw_fc03_eco_curves_276_296",
+        "raw_fc03_eco_tail_336_338",
+        "raw_fc03_timer2_432_459",
+        "raw_fc03_antileg_471_476",
     ]
 
     # Ensure key verified telemetry and metadata entries exist with expected scales.

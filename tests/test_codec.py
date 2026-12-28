@@ -98,3 +98,23 @@ def test_decode_bool_coil() -> None:
     )
     assert decode_register(reg, [True]).formatted == "ON"
     assert decode_register(reg, [False]).formatted == "OFF"
+
+
+def test_decode_fw2325_antilegionella_float32_and_signed_config_temps() -> None:
+    from pathlib import Path
+
+    from sprsun_monitor.registers.loader import load_register_map
+
+    reg_map = load_register_map(Path("config/registers.yaml"))
+    antileg = reg_map.by_key("antilegionella_temp_setpoint")
+    assert antileg is not None
+    assert decode_register(antileg, (17026, 0)).value == pytest.approx(65.0)
+    assert decode_register(antileg, (17026, 26214)).value == pytest.approx(65.2, abs=1e-4)
+    assert decode_register(antileg, (17026, 26214)).formatted == "65.2 °C"
+    assert decode_register(antileg, (17027, 0)).value == pytest.approx(65.5)
+
+    ext_temp = reg_map.by_key("aux_heater_ext_temp_setpoint")
+    heat_x1 = reg_map.by_key("eco_heat_x1_temp")
+    assert ext_temp is not None and heat_x1 is not None
+    assert decode_register(ext_temp, [(-150) & 0xFFFF]).value == pytest.approx(-15.0)
+    assert decode_register(heat_x1, [(-96) & 0xFFFF]).value == pytest.approx(-9.6)

@@ -974,7 +974,7 @@ registers:
     scale: 0.1
     unit: "°C"
     group: config_mode
-    poll_tier: slow
+    poll_tier: fast
     verified: false
     source: live-diff-candidate
     notes: "Observed reacting to Eco curve / mode switching (30.2 -> 35.7 -> 30.2 °C on U10 AmbTemp switch toggle, Dec 28)."
@@ -2220,3 +2220,52 @@ raw_blocks:
     count: 60
     poll_tier: slow
     purpose: Control coils and settings snapshot
+
+  - key: raw_fc01_antileg_109
+    fc: 1
+    start: 109
+    count: 1
+    poll_tier: slow
+    purpose: AntiLegionella enable coil (U14)
+
+  - key: raw_fc03_rtc_182_187
+    fc: 3
+    start: 182
+    count: 6
+    poll_tier: slow
+    purpose: Controller RTC buffer (C101; excluded from config diffs)
+
+  - key: raw_fc03_schedules_218_261
+    fc: 3
+    start: 218
+    count: 44
+    poll_tier: slow
+    purpose: TIMER1 (C103/C103-1) and Timezone 1-4 setpoints (C105-C108)
+
+  - key: raw_fc03_eco_curves_276_296
+    fc: 3
+    start: 276
+    count: 21
+    poll_tier: slow
+    purpose: Eco curves U11-U13 main block
+
+  - key: raw_fc03_eco_tail_336_338
+    fc: 3
+    start: 336
+    count: 3
+    poll_tier: slow
+    purpose: Eco curves upper tail (Cool Y1, Heat Y4, Hot Water Y4); separate from dynamic 333..335
+
+  - key: raw_fc03_timer2_432_459
+    fc: 3
+    start: 432
+    count: 28
+    poll_tier: slow
+    purpose: TIMER2 (C104/C104-1) weekly ON/OFF schedule
+
+  - key: raw_fc03_antileg_471_476
+    fc: 3
+    start: 471
+    count: 6
+    poll_tier: slow
+    purpose: AntiLegionella setpoint (float32 BE 471..472) and schedule (U14)

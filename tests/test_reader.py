@@ -40,7 +40,7 @@ def test_compact_batch_plan_for_fw2325_register_map() -> None:
     ]
     assert all(fc != FunctionCode.INPUT_REGISTERS for fc, _, _ in summary)
 
-    # Active telemetry only (fast + medium tiers) coalesces 188..217, 309, 333..335 + FC02.
+    # Active telemetry only (fast + medium tiers) coalesces 188..217, 309, 333..335, 488 + FC02.
     active_regs = [r for r in reg_map.registers if r.poll_tier.value in ("fast", "medium")]
     active_batches = plan_contiguous_batches(active_regs, max_block_size=36, max_gap=6)
     active_summary = [(b.fc, b.start, b.start + b.count - 1) for b in active_batches]
@@ -50,6 +50,7 @@ def test_compact_batch_plan_for_fw2325_register_map() -> None:
         (FunctionCode.HOLDING_REGISTERS, 188, 217),
         (FunctionCode.HOLDING_REGISTERS, 309, 309),
         (FunctionCode.HOLDING_REGISTERS, 333, 335),
+        (FunctionCode.HOLDING_REGISTERS, 488, 488),
     ]
 
 
