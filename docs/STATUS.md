@@ -2,9 +2,9 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-4a/config-map-ro`
-- **Current phase:** Phase 4a complete & live-verified (PR #9 open: Carel FW 2325 config map, expanded `config_snapshots`, `GET /api/v1/settings`, and read-only Settings UI tab with Eco curve plot)
-- **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry
+- **Active branch:** `phase-4b/control-calibration`
+- **Current phase:** Phase 4b backend + CLI complete & offline-verified (ready for user-run `sprsun_test` integration tests and staged `poller api` deploy starting with `SPRSUN_CONTROL_ENABLED=false`)
+- **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) live stack untouched during Phase 4b offline implementation
 - **Last updated:** `2026-12-28`
 
 ## 2. Project Roadmap (Phases 0–5)
@@ -20,7 +20,7 @@
 | **Phase 3.3 — Open-Meteo Weather & Estimated COP / Carnot Analytics** | Isolated `weather` container (`sprsun weather`) polling Open-Meteo hourly (`icon_seamless`, `past_days=7`, `forecast_days=3`) into additive PostgreSQL table `weather_hourly` (`002_weather_hourly.sql`), side-effect-free frost-risk + hydraulic COP/eSCOP + flow-independent Carnot physics (`energy/cop.py`), and backward-compatible read-only API extensions (`/api/v1/weather`, `live.{cop,weather}`, `energy`, `energy/temperature-profile`, `metadata`). | **Done** *(Live-Verified)* | `docs/designs/phase3_3_weather_and_cop.md`, `src/sprsun_monitor/weather/`, `src/sprsun_monitor/energy/cop.py`, `src/sprsun_monitor/storage/migrations/002_weather_hourly.sql`, `tests/test_{cop_and_frost,weather_service}.py`. |
 | **Phase 3.4 — Dashboard UI Rework & Animated Circuit** | Graphite instrument console (dark default, persisted light theme), animated series glycol schematic (pump rotor and heat-flow arrows reverse during defrost; labels/icons replace sensor codes), localized COP/SCOP/Carnot and weather widgets, cached 48 h frost-risk forecast, token-based ECharts theming, separate loading/missing/stale/paused states, and offline/i18n asset checks (`tests/test_static_assets.py`). | **Done** *(merged / PR #7)* | `src/sprsun_monitor/api/static/{index.html,styles.css,app.js,charts.js,widgets.js,schematic.js,i18n.js}`, `tests/test_static_assets.py`. |
 | **Phase 4a — Configuration Map (RO)** | Read and map Carel setpoint/config registers (`FC01`/`FC03`: heating curve, differentials/hysteresis, pump mode, defrost, RTC, `Timezone`), complete `config_snapshots`, read-only Settings tab in the UI. *Role:* Zero risk; resolves the `Timezone` question and builds the parameter catalog for 4b and AI. | **Done** *(Live-Verified / PR #9)* | Expanded `config/registers.yaml`, `docs/registers_reference.md`, full 10-block `config_snapshots`, `GET /api/v1/settings`, read-only Settings UI tab. |
-| **Phase 4b — Write Gateway (Backend + CLI)** | Write authorization, command queue in `poller`, `allowlist` of verified registers, *read-after-write* verification, `control_audit_log`, power/COP calibration editing in DB, CLI command (`sprsun set`). *Role:* Rigorous verification of Modbus writes under controlled conditions before exposing control in the browser. | **Planned** | Write-gated gateway & queue, `control_audit_log` migration, `sprsun set` CLI, read-after-write checks. |
+| **Phase 4b — Write Gateway (Backend + CLI)** | Write authorization, command queue in `poller`, `allowlist` of verified registers, *read-after-write* verification, `control_audit_log`, power/COP calibration editing in DB, CLI command (`sprsun set`). *Role:* Rigorous verification of Modbus writes under controlled conditions before exposing control in the browser. | **Offline-Verified** *(ready for staged deploy)* | `docs/designs/phase4b_control_and_calibration.md`, `003_control_and_calibration.sql`, `modbus/{control_protocol,write_gate}.py`, `storage/control_repository.py`, `api/control_routes.py`, `sprsun set`/`control`/`calibration` CLI. |
 | **Phase 4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, and change history. *Role:* Convenient control over LAN/Tailscale and a ready execution path for AI recommendations. | **Planned** | Control session UI, setpoint & calibration forms, confirmation modal, audit history view. |
 | **Phase 5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched telemetry, periodic reports, and concrete setpoint adjustment proposals with rationale, optionally approved through the 4c modal. *Role:* Pure analytics layer built on mature data and a finalized control contract. | **Planned** | `analytics/` package, periodic diagnostic reports, setpoint recommendations (optional 4c approval hook). |
 
@@ -74,6 +74,20 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-28 — Phase 4b Offline Implementation: Quarantined Write Gate, Control Queue & DB Calibration Editing
+
+- **Completed:** Implemented Phase 4b on `phase-4b/control-calibration` across 8 atomic commits per `docs/designs/phase4b_control_and_calibration.md`:
+  1. `e9f5544` — `ControlConfig` (3 env vars, default `enabled=false`), `CliConfig`, `WritePolicy` schema validation (slow-block coverage, integer grid alignment, protected `rtc`/`metadata` exclusion), pure wire encoder / CLI parser / strict `raw_values_equal`, 21 FW 2325 allowlist policies, and `PowerCalibration` COP thermal defaults.
+  2. `5913416` — Zero-write `modbus/control_protocol.py` (8-step state machine + `MockWritableFW2325Transport`), quarantined `modbus/write_gate.py` (`ControlledModbusClient`, sole `src/` module allowed `write_coil`/`write_register`), narrowed AST symbol & import-isolation guards in `tests/test_readonly_guard.py`, and `tests/test_write_gate.py`.
+  3. `d611171` — Shared `build_address_lookup` + `SlowSnapshotTracker.last_blocks`, additive migration `003_control_and_calibration.sql` (2 thermal columns, `control_commands` with isolated live/dry-run unique indexes, `control_audit_log`), `StorageRepository` leader advisory lock + queue lifecycle methods (`Jsonb(None)` SQL `NULL` fidelity), `ReadOnlyStorageRepository` scoped `UndefinedTable`/`UndefinedColumn` fallbacks, and `ControlWriteRepository`.
+  4. `7de1533` — `TwoTierPoller` leader-locked command queue loop, unconditional startup crash recovery (`executing -> failed_interrupted`), 1-slot `_pending_completion` + `_snapshot_buffer` ordered flush retry, `_slow_refresh_pending`, and drift self-heal.
+  5. `9333d15` — Dual RO/RW FastAPI pools, `api/control_routes.py`, `CalibrationUpdateRequest.expected_updated_at: AwareDatetime` (rejects naive datetimes with HTTP `422`), unified DB COP thermal consumers across `/metadata`, `/live`, `/energy`, `/energy/temperature-profile`, and `/settings`, and exact 4-route non-`GET` OpenAPI guard in `tests/test_api.py`.
+  6. `557012e` — `httpx`-backed `sprsun set` (`--mock`/`--locked`, remote allowlist fallback, `--wait-timeout` auto-cancel), `sprsun control`, `sprsun calibration` CLI commands, `docker-compose.yml` explicit pass-through for all 3 `SPRSUN_CONTROL_*` vars on both `poller` and `api`, and `.env.example`.
+  7. `c2044ad` — Opt-in `@pytest.mark.integration` coverage in `tests/test_timescaledb_integration.py` for migration `003`, RO/RW pools, partial unique indexes, eager expiration, leader lock, crash recovery, and live/energy calibration recalculation.
+  8. Updated `docs/STATUS.md` and `AGENTS.md` (this commit).
+- **Verified / Live Observations:** Offline `uv run sprsun validate`, `uv run ruff check src tests`, and `uv run pytest -v` (111 passed, 6 integration deselected) all green after each commit. No live Docker deploys, live DB mutations, or live Elfin-EW11 queries were executed.
+- **Decisions / Caveats:** `test_api_routes_are_strictly_get_only` now inspects `app.openapi()["paths"]` because this FastAPI version wraps `include_router` entries in `_IncludedRouter`. Next step: user runs `uv pytest -v -m integration` against `sprsun_test` and staged `docker compose build poller api; if ($?) { docker compose up -d --no-deps poller api }` starting with `SPRSUN_CONTROL_ENABLED=false`.
 
 ### 2026-12-28 — Phase 4a Complete: Slow Config Snapshots, `GET /api/v1/settings` & Read-Only Settings UI
 
