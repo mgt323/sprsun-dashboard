@@ -318,6 +318,16 @@ class LiveSnapshotData(BaseModel):
     current_weather: WeatherHourlyRow | None = None
 
 
+class SettingsSnapshotData(BaseModel):
+    """Consolidated read-only settings snapshot + live curve operating point."""
+
+    snapshot: ConfigSnapshotRow | None = None
+    latest_telemetry_ts: datetime | None = None
+    outdoor_temp_c: float | None = None
+    inlet_temp_c: float | None = None
+    active_target_temp_c: float | None = None
+
+
 class EnergyTemperatureProfile(BaseModel):
     """Dual dataset backing Active Power and Daily Energy Signature scatter plots."""
 

@@ -28,6 +28,7 @@ from sprsun_monitor.storage.models import (
     LiveSnapshotData,
     PollDiagnosticRow,
     RelayBitStats,
+    SettingsSnapshotData,
     StorageTimeoutError,
     StorageUnavailableError,
     TelemetryBucketRow,
@@ -1318,5 +1319,66 @@ class ReadOnlyStorageRepository:
                 )
                 for row in rows
             ]
+
+        return self._run_db(_op)
+
+    def fetch_latest_settings_snapshot(self) -> SettingsSnapshotData:
+        """Fetch latest `config_snapshots` row (with `blocks`) and live curve operating point."""
+
+        def _op(conn: Any) -> SettingsSnapshotData:
+            snapshot: ConfigSnapshotRow | None = None
+            latest_ts: datetime | None = None
+            outdoor_c: float | None = None
+            inlet_c: float | None = None
+            target_c: float | None = None
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        ts, fingerprint, reason, blocks, diff,
+                        poll_latency_ms, recovered_retries
+                    FROM config_snapshots
+                    ORDER BY ts DESC, id DESC
+                    LIMIT 1
+                    """
+                )
+                s_row = cur.fetchone()
+                if s_row is not None:
+                    snapshot = ConfigSnapshotRow(
+                        ts=_ensure_utc(s_row[0]),
+                        fingerprint=str(s_row[1]),
+                        reason=s_row[2],
+                        blocks=dict(s_row[3] or {}),
+                        diff=dict(s_row[4] or {}),
+                        poll_latency_ms=float(s_row[5]),
+                        recovered_retries=int(s_row[6] or 0),
+                    )
+
+                cur.execute(
+                    """
+                    SELECT ts, outdoor_temp_c, inlet_temp_c, candidates
+                    FROM telemetry_fast
+                    ORDER BY ts DESC
+                    LIMIT 1
+                    """
+                )
+                t_row = cur.fetchone()
+                if t_row is not None:
+                    latest_ts = _ensure_utc(t_row[0])
+                    outdoor_c = _opt_float(t_row[1])
+                    inlet_c = _opt_float(t_row[2])
+                    candidates = dict(t_row[3] or {})
+                    raw_target = candidates.get("active_target_temp_candidate")
+                    if isinstance(raw_target, (int, float)) and not isinstance(raw_target, bool):
+                        target_c = float(raw_target)
+
+            return SettingsSnapshotData(
+                snapshot=snapshot,
+                latest_telemetry_ts=latest_ts,
+                outdoor_temp_c=outdoor_c,
+                inlet_temp_c=inlet_c,
+                active_target_temp_c=target_c,
+            )
 
         return self._run_db(_op)

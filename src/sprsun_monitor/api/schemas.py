@@ -220,6 +220,7 @@ class TelemetrySeriesPayload(BaseModel):
     pump_output_pct: list[float | None]
     unit_status_candidate: list[int | float | None] | None = None
     drive_temp_candidate: list[float | None] | None = None
+    active_target_temp_candidate: list[float | None] | None = None
     power_total_w: list[float | None]
     power_comp_w: list[float | None]
     power_fan_w: list[float | None]
@@ -324,3 +325,149 @@ class ConfigSnapshotsResponse(BaseModel):
 
 class CalibrationResponse(PowerCalibration):
     """Read-only active `power_calibration` response from `GET /api/v1/calibration`."""
+
+
+VerificationStatus = Literal[
+    "ab_verified",
+    "panel_matched",
+    "stride_inferred",
+    "telemetry_correlated",
+]
+ControlMode = Literal["modbus", "readonly_status", "manual_hardware"]
+
+
+class SettingParamItem(BaseModel):
+    """Single decoded read-only controller configuration parameter."""
+
+    key: str
+    name: str
+    fc: int
+    address: int
+    register_count: int = 1
+    data_type: str
+    raw_value: int | bool | list[int] | None = None
+    value: int | float | bool | str | None = None
+    unit: str | None = None
+    enum_label: str | None = None
+    verification_status: VerificationStatus
+    control_mode: ControlMode
+    write_candidate: bool
+    screen: str | None = None
+    notes: str | None = None
+
+
+class EcoCurvePoint(BaseModel):
+    """One ambient-temp / target-temp pair on an Eco weather curve (U11-U13)."""
+
+    index: int
+    x_param: SettingParamItem
+    y_param: SettingParamItem
+    x_c: float | None = None
+    y_c: float | None = None
+
+
+class LiveCurveOperatingPoint(BaseModel):
+    """Latest controller operating point projected onto the U12 heating curve."""
+
+    ts: datetime | None = None
+    outdoor_temp_c: float | None = None
+    inlet_temp_c: float | None = None
+    active_target_temp_c: float | None = None
+
+
+class CurvesSetpointsSection(BaseModel):
+    """Base setpoints, Eco curves (U11-U13), and live calculated target (FC03@488)."""
+
+    params: list[SettingParamItem] = Field(default_factory=list)
+    cool: list[EcoCurvePoint] = Field(default_factory=list)
+    heat: list[EcoCurvePoint] = Field(default_factory=list)
+    hot_water: list[EcoCurvePoint] = Field(default_factory=list)
+    active_target_temp_c: float | None = None
+    live_operating_point: LiveCurveOperatingPoint = Field(
+        default_factory=LiveCurveOperatingPoint
+    )
+
+
+class ControllerRtcPayload(BaseModel):
+    """Carel C101 RTC buffer readout (refreshes on UI/clock events; read-only)."""
+
+    year: int | None = None
+    month: int | None = None
+    day: int | None = None
+    hour: int | None = None
+    minute: int | None = None
+    weekday: int | None = None
+    formatted: str | None = None
+    note: str
+    params: list[SettingParamItem] = Field(default_factory=list)
+
+
+class TimerDaySchedule(BaseModel):
+    """One day of a weekly Carel ON/OFF timer (TIMER1 or TIMER2)."""
+
+    day: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    on_hour: int | None = None
+    on_min: int | None = None
+    off_hour: int | None = None
+    off_min: int | None = None
+    on_time: str | None = None
+    off_time: str | None = None
+    is_active: bool = False
+    verification_status: VerificationStatus
+    on_hour_addr: int
+    off_hour_addr: int
+
+
+class TimezoneSetpointItem(BaseModel):
+    """Timezone 1-4 setpoint offset block (C105-C108)."""
+
+    index: int
+    screen: str
+    cooling_temp: SettingParamItem
+    heating_temp: SettingParamItem
+    tank_temp: SettingParamItem
+
+
+class ClockScheduleSection(BaseModel):
+    """Controller RTC buffer, schedule enables, TIMER1/TIMER2 matrices, and Timezones."""
+
+    rtc: ControllerRtcPayload
+    enables: list[SettingParamItem] = Field(default_factory=list)
+    timer1: list[TimerDaySchedule] = Field(default_factory=list)
+    timer2: list[TimerDaySchedule] = Field(default_factory=list)
+    timezones: list[TimezoneSetpointItem] = Field(default_factory=list)
+
+
+class ManualHardwareSetting(BaseModel):
+    """Boiler-room / hydraulic setting not exposed over Carel Modbus."""
+
+    key: str
+    name: str
+    value: float | str
+    unit: str | None = None
+    control_mode: Literal["manual_hardware"] = "manual_hardware"
+    notes: str | None = None
+
+
+class SettingsGroups(BaseModel):
+    """Six machine-neutral configuration groups ready for Phases 4c and 5."""
+
+    power_mode: list[SettingParamItem] = Field(default_factory=list)
+    curves_setpoints: CurvesSetpointsSection
+    hysteresis_pid: list[SettingParamItem] = Field(default_factory=list)
+    pump_hydraulics: list[SettingParamItem] = Field(default_factory=list)
+    defrost_heaters: list[SettingParamItem] = Field(default_factory=list)
+    clock_schedule: ClockScheduleSection
+
+
+class SettingsResponse(BaseModel):
+    """Read-only Carel configuration snapshot from `GET /api/v1/settings`."""
+
+    has_snapshot: bool
+    snapshot_ts: datetime | None = None
+    reason: Literal["startup", "changed", "audit"] | None = None
+    firmware_version: str | None = None
+    is_partial_legacy: bool
+    missing_blocks: list[str] = Field(default_factory=list)
+    groups: SettingsGroups
+    manual_hardware: list[ManualHardwareSetting] = Field(default_factory=list)

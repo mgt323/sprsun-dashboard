@@ -716,3 +716,35 @@ def test_weather_upsert_queries_live_snapshot_and_undefined_table_fallback() -> 
     assert live_pool.checkouts == 1
     assert snap.latest_telemetry is None
     assert snap.current_weather is None
+
+    # fetch_latest_settings_snapshot runs on a single pool checkout and reads blocks + target temp
+    def settings_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM config_snapshots" in sql:
+            return [
+                (
+                    t_now,
+                    "snap-fp",
+                    "startup",
+                    {"raw_fc03_fw_325_329": [1, 3, 2, 2325, 0]},
+                    {},
+                    125.0,
+                    0,
+                )
+            ]
+        return [
+            (
+                t_now,
+                3.4,
+                29.5,
+                {"active_target_temp_candidate": 30.8},
+            )
+        ]
+
+    settings_pool = StubPool(settings_handler)
+    s_data = ReadOnlyStorageRepository(settings_pool).fetch_latest_settings_snapshot()
+    assert settings_pool.checkouts == 1
+    assert s_data.snapshot is not None
+    assert s_data.snapshot.blocks["raw_fc03_fw_325_329"] == [1, 3, 2, 2325, 0]
+    assert s_data.outdoor_temp_c == pytest.approx(3.4)
+    assert s_data.inlet_temp_c == pytest.approx(29.5)
+    assert s_data.active_target_temp_c == pytest.approx(30.8)

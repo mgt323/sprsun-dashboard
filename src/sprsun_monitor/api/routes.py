@@ -32,12 +32,14 @@ from sprsun_monitor.api.schemas import (
     LiveTemperatures,
     MetadataResponse,
     RelayPayload,
+    SettingsResponse,
     SteppedRelaySeries,
     TelemetryResponse,
     TelemetrySeriesPayload,
     WeatherHourlyItem,
     WeatherResponse,
 )
+from sprsun_monitor.api.settings import build_settings_response
 from sprsun_monitor.config import ApiConfig, WeatherConfig, validate_iana_timezone
 from sprsun_monitor.energy.cop import classify_frost_risk, evaluate_live_cop
 from sprsun_monitor.energy.integrator import (
@@ -531,6 +533,7 @@ def get_telemetry(
         pump_pct: list[float | None] = []
         unit_status_cand: list[int | float | None] = []
         drive_temp_cand: list[float | None] = []
+        active_target_cand: list[float | None] = []
         p_total: list[float | None] = []
         p_comp: list[float | None] = []
         p_fan: list[float | None] = []
@@ -579,6 +582,9 @@ def get_telemetry(
                 u_val if (isinstance(u_val, (int, float)) and not isinstance(u_val, bool)) else None
             )
             drive_temp_cand.append(_opt_candidate_num(r.candidates.get("drive_temp_candidate")))
+            active_target_cand.append(
+                _opt_candidate_num(r.candidates.get("active_target_temp_candidate"))
+            )
 
             pw = evaluate_instantaneous_power(sample, cal)
             comp_w = pw.comp_w_vi if selected_model == "vi" else pw.comp_w_direct
@@ -634,6 +640,7 @@ def get_telemetry(
                 pump_output_pct=pump_pct,
                 unit_status_candidate=unit_status_cand,
                 drive_temp_candidate=drive_temp_cand,
+                active_target_temp_candidate=active_target_cand,
                 power_total_w=p_total,
                 power_comp_w=p_comp,
                 power_fan_w=p_fan,
@@ -767,6 +774,7 @@ def get_telemetry(
             pump_output_pct=pump_pct,
             unit_status_candidate=None,
             drive_temp_candidate=None,
+            active_target_temp_candidate=None,
             power_total_w=p_total,
             power_comp_w=p_comp,
             power_fan_w=p_fan,
@@ -984,3 +992,11 @@ def get_calibration(request: Request) -> CalibrationResponse:
     repo, _reg_map, _api_cfg, _now_fn = _get_state(request)
     cal = repo.get_active_calibration()
     return CalibrationResponse(**cal.model_dump())
+
+
+@router.get("/api/v1/settings", response_model=SettingsResponse)
+def get_settings(request: Request) -> SettingsResponse:
+    """Return decoded latest Carel configuration snapshot and manual hardware settings."""
+    repo, reg_map, api_cfg, _now_fn = _get_state(request)
+    data = repo.fetch_latest_settings_snapshot()
+    return build_settings_response(data, reg_map, api_cfg)
