@@ -10,13 +10,14 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol, runtime_checkable
 
-from sprsun_monitor.config import PollerConfig
+from sprsun_monitor.config import QUEUE_POLL_INTERVAL_S, ControlConfig, PollerConfig
 from sprsun_monitor.discovery.reader import read_with_retry
 from sprsun_monitor.energy.integrator import BasisIntegrator
 from sprsun_monitor.energy.models import PowerSample
 from sprsun_monitor.modbus.client import ReadOnlyTransport
+from sprsun_monitor.modbus.control_protocol import ControlledWriteTransport
 from sprsun_monitor.modbus.types import FunctionCode
 from sprsun_monitor.poller.planner import (
     MergedBatch,
@@ -24,14 +25,17 @@ from sprsun_monitor.poller.planner import (
     plan_tier_batches,
     reassemble_raw_blocks,
 )
-from sprsun_monitor.poller.snapshot import SlowSnapshotTracker
-from sprsun_monitor.registers.codec import decode_register
+from sprsun_monitor.poller.snapshot import SlowSnapshotTracker, build_address_lookup
+from sprsun_monitor.registers.codec import decode_register, raw_values_equal
 from sprsun_monitor.registers.schema import DataType, PollTier, RegisterMap
 from sprsun_monitor.storage.models import (
     VERIFIED_BOOL_FIELDS,
     VERIFIED_FLOAT_FIELDS,
     VERIFIED_INT_FIELDS,
+    CommandStatus,
     ConfigSnapshotRow,
+    ControlCommandRow,
+    PendingCommandCompletion,
     PollDiagnosticRow,
     StorageUnavailableError,
     TelemetryFastRow,
@@ -59,6 +63,47 @@ class StorageSink(Protocol):
     ) -> None: ...
 
 
+@runtime_checkable
+class ControlQueueSink(Protocol):
+    """Optional leader-lock and control-queue contract implemented by `StorageRepository`."""
+
+    def acquire_leader_lock(self) -> bool: ...
+
+    def ensure_leader_lock(self) -> bool: ...
+
+    def release_leader_lock(self) -> None: ...
+
+    def recover_interrupted_commands(self, now_utc: datetime) -> int: ...
+
+    def expire_queued_commands(self, now_utc: datetime) -> int: ...
+
+    def claim_next_command(self, now_utc: datetime) -> ControlCommandRow | None: ...
+
+    def count_recent_live_writes(
+        self,
+        since_utc: datetime,
+        *,
+        exclude_command_id: int | None = None,
+        include_queued: bool = True,
+        now_utc: datetime | None = None,
+    ) -> int: ...
+
+    def complete_command(
+        self,
+        command_id: int,
+        status: CommandStatus,
+        completed_at: datetime,
+        *,
+        pre_read_raw: bool | int | None = None,
+        post_read_raw: bool | int | None = None,
+        error_code: int | None = None,
+        error_message: str | None = None,
+        write_latency_ms: float | None = None,
+        verify_latency_ms: float | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> ControlCommandRow: ...
+
+
 class _CycleBufferEntry:
     __slots__ = ("telemetry", "diagnostic")
 
@@ -81,6 +126,7 @@ class TwoTierPoller:
         repository: StorageSink | None,
         poller_cfg: PollerConfig,
         *,
+        control_cfg: ControlConfig | None = None,
         retries: int = 1,
         max_block_size: int = 36,
         max_gap: int = 6,
@@ -92,6 +138,12 @@ class TwoTierPoller:
         self._reg_map = reg_map
         self._repository = repository
         self._cfg = poller_cfg
+        # Default to disabled without reading .env so offline unit tests stay isolated.
+        self._control_cfg = (
+            control_cfg
+            if control_cfg is not None
+            else ControlConfig(_env_file=None, enabled=False)  # type: ignore[call-arg]
+        )
         self._retries = retries
         self._clock = clock
         self._now_fn = now_fn
@@ -124,6 +176,9 @@ class TwoTierPoller:
 
         self._db_backoff_s = 5.0
         self._db_retry_after: float | None = None
+        self._next_slow: float | None = None
+        self._pending_completion: PendingCommandCompletion | None = None
+        self._slow_refresh_pending: bool = False
         self._stop_requested = False
         self._started = False
 
@@ -201,6 +256,51 @@ class TwoTierPoller:
                     self._sleep_fn(backoff)
                     backoff = min(30.0, backoff * 2.0)
 
+            if isinstance(self._repository, ControlQueueSink):
+                backoff = 2.0
+                while True:
+                    try:
+                        if not self._repository.acquire_leader_lock():
+                            raise RuntimeError(
+                                "Another poller instance already holds the leader advisory lock"
+                            )
+                        break
+                    except StorageUnavailableError as exc:
+                        if self._stop_requested:
+                            raise
+                        logger.warning(
+                            "Database unavailable during leader lock acquisition (%s); "
+                            "retrying in %.1fs",
+                            exc,
+                            backoff,
+                        )
+                        self._sleep_fn(backoff)
+                        backoff = min(30.0, backoff * 2.0)
+
+                backoff = 2.0
+                while True:
+                    try:
+                        recovered = self._repository.recover_interrupted_commands(
+                            self._next_timestamp()
+                        )
+                        if recovered:
+                            logger.warning(
+                                "Recovered %d interrupted control command(s) -> failed_interrupted",
+                                recovered,
+                            )
+                        break
+                    except StorageUnavailableError as exc:
+                        if self._stop_requested:
+                            raise
+                        logger.warning(
+                            "Database unavailable during control crash recovery (%s); "
+                            "retrying in %.1fs",
+                            exc,
+                            backoff,
+                        )
+                        self._sleep_fn(backoff)
+                        backoff = min(30.0, backoff * 2.0)
+
             try:
                 latest_sample = self._repository.fetch_latest_power_sample()
                 if latest_sample is not None:
@@ -218,7 +318,210 @@ class TwoTierPoller:
 
         self.run_slow_cycle()
         self.flush(force=True)
+        self._next_slow = self._clock() + self._cfg.slow_interval_s
         self._started = True
+
+    def close(self) -> None:
+        """Release the poller leader advisory lock if held."""
+        if isinstance(self._repository, ControlQueueSink):
+            with contextlib.suppress(Exception):
+                self._repository.release_leader_lock()
+
+    def _check_leader_or_stop(self) -> bool:
+        if not isinstance(self._repository, ControlQueueSink):
+            return True
+        try:
+            if not self._repository.ensure_leader_lock():
+                logger.error("Lost poller leader advisory lock; stopping to prevent contention.")
+                self.request_stop()
+                return False
+            return True
+        except StorageUnavailableError as exc:
+            logger.warning("Leader lock liveness check failed transiently: %s", exc)
+            return False
+
+    def _retry_slow_refresh(self) -> bool:
+        """Run an immediate slow snapshot cycle + forced flush, returning True on full success."""
+        try:
+            self.run_slow_cycle()
+        except Exception as exc:
+            logger.warning("Immediate slow snapshot refresh failed: %s", exc)
+            self._slow_refresh_pending = True
+            return False
+        if self.last_slow_diagnostic is None or not self.last_slow_diagnostic.ok:
+            self._slow_refresh_pending = True
+            return False
+        if not self.flush(force=True):
+            self._slow_refresh_pending = True
+            return False
+        self._slow_refresh_pending = False
+        self._next_slow = self._clock() + self._cfg.slow_interval_s
+        return True
+
+    def _complete_or_defer(self, pending: PendingCommandCompletion) -> ControlCommandRow | None:
+        assert isinstance(self._repository, ControlQueueSink)
+        try:
+            row = self._repository.complete_command(
+                pending.command_id,
+                pending.status,
+                pending.completed_at,
+                pre_read_raw=pending.pre_read_raw,
+                post_read_raw=pending.post_read_raw,
+                error_code=pending.error_code,
+                error_message=pending.error_message,
+                write_latency_ms=pending.write_latency_ms,
+                verify_latency_ms=pending.verify_latency_ms,
+                details=pending.details,
+            )
+        except StorageUnavailableError as exc:
+            logger.warning(
+                "Failed to persist completion for command %d (%s); retaining for retry.",
+                pending.command_id,
+                exc,
+            )
+            self._pending_completion = pending
+            return None
+        self._pending_completion = None
+        return row
+
+    def run_control_step(self) -> ControlCommandRow | None:
+        """Claim and execute at most one queued control command between poll cycles."""
+        if not isinstance(self._transport, ControlledWriteTransport):
+            return None
+        if not isinstance(self._repository, ControlQueueSink):
+            return None
+        if not self._check_leader_or_stop():
+            return None
+
+        # 1. Retry deferred completion (flushing snapshots BEFORE completing the command).
+        if self._pending_completion is not None:
+            if not self.flush(force=True):
+                return None
+            return self._complete_or_defer(self._pending_completion)
+
+        # 2. Retry pending slow snapshot refresh from an earlier write/drift.
+        if self._slow_refresh_pending:
+            self._retry_slow_refresh()
+
+        now_utc = self._next_timestamp()
+
+        # 3. Expire overdue queued commands and claim at most one command.
+        try:
+            self._repository.expire_queued_commands(now_utc)
+            cmd = self._repository.claim_next_command(now_utc)
+        except StorageUnavailableError as exc:
+            logger.warning("Control queue poll failed transiently: %s", exc)
+            return None
+        if cmd is None:
+            return None
+
+        # 4. Validate register allowlist.
+        reg = self._reg_map.by_key(cmd.register_key)
+        if reg is None or not reg.is_writable:
+            return self._complete_or_defer(
+                PendingCommandCompletion(
+                    command_id=cmd.id,
+                    status="failed_validation",
+                    completed_at=self._next_timestamp(),
+                    error_message=f"Register {cmd.register_key!r} is not writable",
+                    details={"snapshot_refreshed": False, "drift_detected": False},
+                )
+            )
+
+        # 5. Live-only kill-switch and rolling hourly budget enforcement.
+        if not cmd.dry_run:
+            if not self._control_cfg.enabled:
+                return self._complete_or_defer(
+                    PendingCommandCompletion(
+                        command_id=cmd.id,
+                        status="rejected_disabled",
+                        completed_at=self._next_timestamp(),
+                        error_message="Control writes are disabled (SPRSUN_CONTROL_ENABLED=false)",
+                        details={"snapshot_refreshed": False, "drift_detected": False},
+                    )
+                )
+            try:
+                recent_writes = self._repository.count_recent_live_writes(
+                    now_utc - timedelta(hours=1),
+                    exclude_command_id=cmd.id,
+                    include_queued=False,
+                    now_utc=now_utc,
+                )
+            except StorageUnavailableError as exc:
+                logger.warning("Rate-budget check failed transiently for cmd %d: %s", cmd.id, exc)
+                return self._complete_or_defer(
+                    PendingCommandCompletion(
+                        command_id=cmd.id,
+                        status="failed_interrupted",
+                        completed_at=self._next_timestamp(),
+                        error_message=f"Rate-budget DB check failed: {exc}",
+                        details={"snapshot_refreshed": False, "drift_detected": False},
+                    )
+                )
+            if recent_writes >= self._control_cfg.max_writes_per_hour:
+                return self._complete_or_defer(
+                    PendingCommandCompletion(
+                        command_id=cmd.id,
+                        status="rejected_rate_limit",
+                        completed_at=self._next_timestamp(),
+                        error_message=(
+                            f"Live write hourly limit exceeded "
+                            f"({recent_writes}/{self._control_cfg.max_writes_per_hour})"
+                        ),
+                        details={"snapshot_refreshed": False, "drift_detected": False},
+                    )
+                )
+
+        # 6. Execute gated FC05/FC06 sequence.
+        result = self._transport.execute_gated_write(
+            reg,
+            cmd.target_raw,
+            cmd.expected_current_raw,
+            dry_run=cmd.dry_run,
+            control_enabled=self._control_cfg.enabled,
+            post_write_settle_ms=self._control_cfg.post_write_settle_ms,
+        )
+
+        # 7. Detect baseline drift and run immediate slow snapshot refresh BEFORE completion.
+        drift_detected = False
+        last_blocks = self._snapshot_tracker.last_blocks
+        if last_blocks is not None and result.pre_read_raw is not None:
+            lookup, _missing = build_address_lookup(last_blocks, self._reg_map)
+            stored_raw = lookup.get((reg.fc, reg.address))
+            if stored_raw is not None and not raw_values_equal(stored_raw, result.pre_read_raw):
+                drift_detected = True
+
+        probe_delta = (
+            result.status == "failed_ambiguous"
+            and result.post_read_raw is not None
+            and result.pre_read_raw is not None
+            and not raw_values_equal(result.post_read_raw, result.pre_read_raw)
+        )
+        should_refresh = (
+            result.status in ("succeeded", "failed_verify_mismatch")
+            or probe_delta
+            or drift_detected
+        )
+        snapshot_refreshed = self._retry_slow_refresh() if should_refresh else False
+
+        # 8. Persist terminal command status + audit row (retained in 1-slot buffer on outage).
+        return self._complete_or_defer(
+            PendingCommandCompletion(
+                command_id=cmd.id,
+                status=result.status,
+                completed_at=self._next_timestamp(),
+                pre_read_raw=result.pre_read_raw,
+                post_read_raw=result.post_read_raw,
+                error_code=result.error_code,
+                error_message=result.error_message,
+                write_latency_ms=result.write_latency_ms,
+                verify_latency_ms=result.verify_latency_ms,
+                details={
+                    "snapshot_refreshed": snapshot_refreshed,
+                    "drift_detected": drift_detected,
+                },
+            )
+        )
 
     def _core_fast_batches_ok(
         self,
@@ -489,12 +792,15 @@ class TwoTierPoller:
 
     def run_once(self) -> TelemetryFastRow | None:
         """Execute startup (initial slow cycle), one fast cycle, and final flush."""
-        if not self._started:
-            self.startup()
-        row = self.run_fast_cycle()
-        self.flush(force=True)
-        self._touch_heartbeat()
-        return row
+        try:
+            if not self._started:
+                self.startup()
+            row = self.run_fast_cycle()
+            self.flush(force=True)
+            self._touch_heartbeat()
+            return row
+        finally:
+            self.close()
 
     def _install_signal_handlers(self) -> None:
         if threading.current_thread() is not threading.main_thread():
@@ -511,28 +817,41 @@ class TwoTierPoller:
     def run_forever(self) -> None:
         """Run the monotonic two-tier polling loop until stopped by SIGINT/SIGTERM."""
         self._install_signal_handlers()
-        if not self._started:
-            self.startup()
-        self._touch_heartbeat()
+        try:
+            if not self._started:
+                self.startup()
+            self._touch_heartbeat()
 
-        next_fast = self._clock()
-        next_slow = self._clock() + self._cfg.slow_interval_s
+            next_fast = self._clock()
+            if self._next_slow is None:
+                self._next_slow = self._clock() + self._cfg.slow_interval_s
+            next_queue_check = self._clock()
 
-        while not self._stop_requested:
-            now_mono = self._clock()
-            if now_mono >= next_fast:
-                self.run_fast_cycle()
-                next_fast = max(now_mono, next_fast) + self._cfg.fast_interval_s
-                if now_mono >= next_slow:
-                    self.run_slow_cycle()
-                    next_slow = max(now_mono, next_slow) + self._cfg.slow_interval_s
-                self.flush()
-                if hasattr(self._transport, "advance_cycle"):
-                    self._transport.advance_cycle()  # type: ignore[attr-defined]
-                self._touch_heartbeat()
-                continue
+            while not self._stop_requested:
+                now_mono = self._clock()
+                if now_mono >= next_fast:
+                    if not self._check_leader_or_stop():
+                        break
+                    self.run_fast_cycle()
+                    next_fast = max(now_mono, next_fast) + self._cfg.fast_interval_s
+                    if now_mono >= self._next_slow:
+                        self.run_slow_cycle()
+                        self._next_slow = max(now_mono, self._next_slow) + self._cfg.slow_interval_s
+                    self.flush()
+                    if hasattr(self._transport, "advance_cycle"):
+                        self._transport.advance_cycle()  # type: ignore[attr-defined]
+                    self._touch_heartbeat()
+                    continue
 
-            sleep_s = min(0.5, max(0.01, next_fast - now_mono))
-            self._sleep_fn(sleep_s)
+                if now_mono >= next_queue_check:
+                    self.run_control_step()
+                    next_queue_check = self._clock() + QUEUE_POLL_INTERVAL_S
+                    continue
 
-        self.flush(force=True)
+                next_due = min(next_fast, next_queue_check)
+                sleep_s = min(0.5, max(0.01, next_due - now_mono))
+                self._sleep_fn(sleep_s)
+
+            self.flush(force=True)
+        finally:
+            self.close()
