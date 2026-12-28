@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from sprsun_monitor.registers.schema import RawBlockDef
+from sprsun_monitor.modbus.types import FunctionCode
+from sprsun_monitor.registers.schema import PollTier, RawBlockDef, RegisterMap
 
 DEFAULT_IGNORED_DIFF_ADDRESSES: frozenset[str] = frozenset(
     {
@@ -109,6 +110,25 @@ def compute_diff(
     return diff
 
 
+def build_address_lookup(
+    blocks: Mapping[str, Sequence[int | bool]],
+    reg_map: RegisterMap,
+) -> tuple[dict[tuple[FunctionCode, int], int | bool], list[str]]:
+    """Expand slow-tier snapshot blocks into a `(fc, address) -> raw_value` lookup map."""
+    lookup: dict[tuple[FunctionCode, int], int | bool] = {}
+    missing_blocks: list[str] = []
+
+    for bdef in reg_map.raw_blocks_for_tier(PollTier.SLOW):
+        vals = blocks.get(bdef.key)
+        if vals is None or len(vals) < bdef.count:
+            missing_blocks.append(bdef.key)
+            continue
+        for idx in range(bdef.count):
+            lookup[(bdef.fc, bdef.start + idx)] = vals[idx]
+
+    return lookup, missing_blocks
+
+
 class SlowSnapshotTracker:
     """Tracks the baseline slow configuration snapshot for deduplication and daily audits."""
 
@@ -123,6 +143,13 @@ class SlowSnapshotTracker:
         self._last_ts: datetime | None = None
         self._last_fingerprint: str | None = None
         self._last_blocks: dict[str, list[int] | list[bool]] | None = None
+
+    @property
+    def last_blocks(self) -> dict[str, list[int] | list[bool]] | None:
+        """Return a shallow copy of the latest tracked slow blocks, or None if unseeded."""
+        if self._last_blocks is None:
+            return None
+        return {k: list(v) for k, v in self._last_blocks.items()}  # type: ignore[misc]
 
     def seed(
         self,

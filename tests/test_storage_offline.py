@@ -70,6 +70,7 @@ def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
     assert [m.version for m in discovered] == [
         "001_initial_schema.sql",
         "002_weather_hourly.sql",
+        "003_control_and_calibration.sql",
     ]
     assert all(len(m.checksum) == 64 for m in discovered)
 
@@ -93,12 +94,16 @@ def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
 
     # Before migrate: pending
     st_before = runner.status(conn)
-    assert len(st_before) == 2
+    assert len(st_before) == 3
     assert all(s.applied is False for s in st_before)
 
-    # First migrate applies 001 and 002
+    # First migrate applies 001, 002, and 003
     applied = runner.migrate(conn)
-    assert applied == ["001_initial_schema.sql", "002_weather_hourly.sql"]
+    assert applied == [
+        "001_initial_schema.sql",
+        "002_weather_hourly.sql",
+        "003_control_and_calibration.sql",
+    ]
     assert any("pg_advisory_xact_lock" in sql for sql, _ in conn.executed)
 
     # Second migrate is idempotent
@@ -164,6 +169,8 @@ def test_repository_query_energy_raw_and_bucketed_weighted_avg() -> None:
         "vi",
         start,
         "baseline notes",
+        16.5,
+        1.07,
     )
 
     def handler(sql: str, _params: Any) -> list[Any]:
@@ -233,7 +240,7 @@ def test_storage_timeout_inherits_unavailable_and_dst_daily_buckets() -> None:
 
     cal_row = (
         "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
-        "vi", spring_start, "fixed speed 3 pump",
+        "vi", spring_start, "fixed speed 3 pump", 16.5, 1.07,
     )
     executed: list[tuple[str, Any]] = []
 
@@ -359,7 +366,7 @@ def test_readonly_repository_pool_errors_and_single_checkout_energy() -> None:
     # query_energy executes calibration + energy SQL on a single pool checkout
     cal_row = (
         "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
-        "vi", start, "speed 3",
+        "vi", start, "speed 3", 16.5, 1.07,
     )
 
     def energy_handler(sql: str, _params: Any) -> list[Any]:
@@ -497,7 +504,7 @@ def test_readonly_repository_query_energy_temperature_profile() -> None:
     t_start_24h = t_end - timedelta(hours=24)
     cal_row = (
         "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
-        "vi", t_end, "speed 3",
+        "vi", t_end, "speed 3", 16.5, 1.07,
     )
     active_row = (
         t_start_24h + timedelta(hours=6),
@@ -701,7 +708,7 @@ def test_weather_upsert_queries_live_snapshot_and_undefined_table_fallback() -> 
     # fetch_live_snapshot runs on a single pool checkout and tolerates missing weather_hourly
     cal_row = (
         "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
-        "vi", t_now, "speed 3",
+        "vi", t_now, "speed 3", 16.5, 1.07,
     )
 
     def live_handler(sql: str, _params: Any) -> list[Any]:
@@ -719,6 +726,8 @@ def test_weather_upsert_queries_live_snapshot_and_undefined_table_fallback() -> 
 
     # fetch_latest_settings_snapshot runs on a single pool checkout and reads blocks + target temp
     def settings_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM power_calibration" in sql:
+            return [cal_row]
         if "FROM config_snapshots" in sql:
             return [
                 (
@@ -745,6 +754,112 @@ def test_weather_upsert_queries_live_snapshot_and_undefined_table_fallback() -> 
     assert settings_pool.checkouts == 1
     assert s_data.snapshot is not None
     assert s_data.snapshot.blocks["raw_fc03_fw_325_329"] == [1, 3, 2, 2325, 0]
+    assert s_data.calibration.estimated_flow_lpm == pytest.approx(16.5)
     assert s_data.outdoor_temp_c == pytest.approx(3.4)
     assert s_data.inlet_temp_c == pytest.approx(29.5)
     assert s_data.active_target_temp_c == pytest.approx(30.8)
+
+
+def test_phase4b_calibration_fallback_leader_lock_and_control_repos() -> None:
+    from sprsun_monitor.storage.control_repository import ControlWriteRepository
+    from sprsun_monitor.storage.models import (
+        CalibrationPatch,
+        ControlSchemaNotReadyError,
+        ControlStaleStateError,
+    )
+    from sprsun_monitor.storage.repository import _opt_jsonb
+
+    t_now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+    assert _opt_jsonb(None) is None
+    assert _opt_jsonb(True) is not None
+
+    # 1. Pre-migration-003 UndefinedColumn fallback on _fetch_active_calibration
+    def pre003_cal(sql: str, _params: Any) -> list[Any]:
+        if "estimated_flow_lpm" in sql:
+            raise psycopg.errors.UndefinedColumn("column estimated_flow_lpm does not exist")
+        return [
+            (
+                "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+                "vi", t_now, "pre003",
+            )
+        ]
+
+    cal = ReadOnlyStorageRepository(StubPool(pre003_cal)).get_active_calibration()
+    assert cal.estimated_flow_lpm == pytest.approx(16.5)
+    assert cal.glycol_heat_cap_wh_per_l_k == pytest.approx(1.07)
+
+    # 2. Leader lock liveness uses SELECT 1 without re-calling pg_try_advisory_lock
+    leader_sql: list[str] = []
+
+    def leader_handler(sql: str, _params: Any) -> list[Any]:
+        leader_sql.append(sql.strip())
+        if "pg_try_advisory_lock" in sql:
+            return [(True,)]
+        return [(1,)]
+
+    leader_repo = StorageRepository(
+        "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(leader_handler)
+    )
+    assert leader_repo.acquire_leader_lock() is True
+    assert leader_repo.ensure_leader_lock() is True
+    assert sum("pg_try_advisory_lock" in s for s in leader_sql) == 1
+    assert any("SELECT 1" in s for s in leader_sql)
+    leader_repo.close()
+
+    # acquire_leader_lock returns False and closes connection cleanly
+    conns_false: list[StubConnection] = []
+
+    def make_false_conn(*_a: Any, **_kw: Any) -> StubConnection:
+        c = StubConnection(lambda _sql, _p: [(False,)])
+        conns_false.append(c)
+        return c
+
+    loser = StorageRepository("postgresql://stub", connect_fn=make_false_conn)
+    assert loser.acquire_leader_lock() is False
+    assert conns_false[0].closed is True
+
+    # 3. get_control_queue_summary preserves latest_fast_diag even when control_commands missing
+    def summary_pre003(sql: str, _params: Any) -> list[Any]:
+        if "FROM poll_diagnostics" in sql:
+            return [(t_now, "fast", True, 110.0, 5, 0, 0, {})]
+        raise psycopg.errors.UndefinedTable('relation "control_commands" does not exist')
+
+    summary = ReadOnlyStorageRepository(StubPool(summary_pre003)).get_control_queue_summary(t_now)
+    assert summary.latest_fast_diag is not None
+    assert summary.pending_count == 0
+    assert summary.writes_last_hour == 0
+
+    # 4. ControlWriteRepository maps UndefinedColumn to ControlSchemaNotReadyError
+    def missing_col(_sql: str, _params: Any) -> list[Any]:
+        raise psycopg.errors.UndefinedColumn("missing column")
+
+    with pytest.raises(ControlSchemaNotReadyError):
+        ControlWriteRepository(StubPool(missing_col)).update_active_calibration(
+            CalibrationPatch(notes="test"), t_now, now_utc=t_now
+        )
+
+    # 5. ControlWriteRepository checks expected_updated_at CAS before idempotent noop
+    db_cal_row = (
+        1, "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+        "vi", t_now, "same", 16.5, 1.07,
+    )
+    rw_pool = StubPool(lambda _sql, _p: [db_cal_row])
+    rw_repo = ControlWriteRepository(rw_pool)
+    with pytest.raises(ControlStaleStateError):
+        rw_repo.update_active_calibration(
+            CalibrationPatch(notes="same"), t_now - timedelta(seconds=5), now_utc=t_now
+        )
+    # Matching CAS + identical value returns without issuing UPDATE
+    noop_cal = rw_repo.update_active_calibration(
+        CalibrationPatch(notes="same"), t_now, now_utc=t_now + timedelta(seconds=10)
+    )
+    assert noop_cal.updated_at == t_now
+    assert not any("UPDATE power_calibration" in sql for sql, _ in rw_pool.executed)
+
+    # 6. CalibrationPatch rejects empty patch and explicit None on NOT NULL fields
+    with pytest.raises(ValueError, match="at least one field"):
+        CalibrationPatch()
+    with pytest.raises(ValueError, match="cannot be null"):
+        CalibrationPatch(pump_min_w=None)
+    clear_notes = CalibrationPatch(notes=None)
+    assert "notes" in clear_notes.model_fields_set and clear_notes.notes is None

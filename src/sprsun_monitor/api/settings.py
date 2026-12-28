@@ -22,8 +22,9 @@ from sprsun_monitor.api.schemas import (
 )
 from sprsun_monitor.config import ApiConfig
 from sprsun_monitor.modbus.types import FunctionCode
+from sprsun_monitor.poller.snapshot import build_address_lookup as _build_address_lookup
 from sprsun_monitor.registers.codec import decode_register
-from sprsun_monitor.registers.schema import DataType, PollTier, RegisterDef, RegisterMap
+from sprsun_monitor.registers.schema import DataType, RegisterDef, RegisterMap
 from sprsun_monitor.storage.models import SettingsSnapshotData
 
 _DAYS: tuple[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"], ...] = (
@@ -76,24 +77,6 @@ _SCREENS_BY_KEY: dict[str, str] = {
 }
 
 _RTC_ADDRESS_RANGE = range(182, 188)
-
-
-def _build_address_lookup(
-    blocks: Mapping[str, list[int] | list[bool]],
-    reg_map: RegisterMap,
-) -> tuple[dict[tuple[FunctionCode, int], int | bool], list[str]]:
-    lookup: dict[tuple[FunctionCode, int], int | bool] = {}
-    missing_blocks: list[str] = []
-
-    for bdef in reg_map.raw_blocks_for_tier(PollTier.SLOW):
-        vals = blocks.get(bdef.key)
-        if vals is None or len(vals) < bdef.count:
-            missing_blocks.append(bdef.key)
-            continue
-        for idx in range(bdef.count):
-            lookup[(bdef.fc, bdef.start + idx)] = vals[idx]
-
-    return lookup, missing_blocks
 
 
 def _verification_status(reg: RegisterDef) -> VerificationStatus:

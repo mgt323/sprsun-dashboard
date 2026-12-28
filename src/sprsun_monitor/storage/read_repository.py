@@ -16,7 +16,12 @@ from sprsun_monitor.energy.models import EnergySummary, PowerCalibration
 from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.models import (
     ActivePowerBucketPoint,
+    AuditEventType,
+    CommandStatus,
     ConfigSnapshotRow,
+    ControlAuditRow,
+    ControlCommandRow,
+    ControlQueueSummary,
     DailySignaturePoint,
     DiagnosticsBucketRow,
     DiagnosticsReport,
@@ -39,8 +44,13 @@ from sprsun_monitor.storage.models import (
 from sprsun_monitor.storage.repository import (
     _BASIS_AND_COUNT_COLUMNS,
     _BUCKET_INTERVALS,
+    _CONTROL_AUDIT_SELECT_COLUMNS,
+    _CONTROL_COMMAND_SELECT_COLUMNS,
+    _LIVE_RATE_STATUSES,
     _basis_from_row,
     _bucket_end_utc,
+    _control_audit_row_from_db,
+    _control_command_row_from_db,
     _discharge_superheat_sql_expr,
     _ensure_utc,
     _fetch_active_calibration,
@@ -599,8 +609,8 @@ class ReadOnlyStorageRepository:
         bucket: Literal["raw", "15m", "1h", "1d"] = "raw",
         model: Literal["vi", "direct"] | None = None,
         tz: str | None = None,
-        flow_lpm: float = 16.5,
-        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        flow_lpm: float | None = None,
+        glycol_heat_cap_wh_per_l_k: float | None = None,
     ) -> EnergySummary:
         """Query energy summary executing calibration + energy SQL on a single pool checkout."""
         if tz is not None:
@@ -753,8 +763,8 @@ class ReadOnlyStorageRepository:
         *,
         model: Literal["vi", "direct"] | None = None,
         tz: str,
-        flow_lpm: float = 16.5,
-        glycol_heat_cap_wh_per_l_k: float = 1.07,
+        flow_lpm: float | None = None,
+        glycol_heat_cap_wh_per_l_k: float | None = None,
         now_utc: datetime | None = None,
     ) -> EnergyTemperatureProfile:
         """Query clean active-heating power buckets and 1d energy signature in one checkout."""
@@ -969,6 +979,12 @@ class ReadOnlyStorageRepository:
         def _op(conn: Any) -> EnergyTemperatureProfile:
             cal = _fetch_active_calibration(conn)
             selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
+            resolved_flow = flow_lpm if flow_lpm is not None else cal.estimated_flow_lpm
+            resolved_heat_cap = (
+                glycol_heat_cap_wh_per_l_k
+                if glycol_heat_cap_wh_per_l_k is not None
+                else cal.glycol_heat_cap_wh_per_l_k
+            )
 
             with conn.cursor() as cur:
                 cur.execute(
@@ -1082,8 +1098,8 @@ class ReadOnlyStorageRepository:
                     heating_only_delta_t_hours=float(row[18] or 0.0),
                     total_elec_kwh=total_kwh,
                     avg_cop_carnot=_opt_float(row[19]),
-                    flow_lpm=flow_lpm,
-                    glycol_heat_cap_wh_per_l_k=glycol_heat_cap_wh_per_l_k,
+                    flow_lpm=resolved_flow,
+                    glycol_heat_cap_wh_per_l_k=resolved_heat_cap,
                 )
 
                 weather_entry = weather_by_day.get(day_start)
@@ -1326,6 +1342,7 @@ class ReadOnlyStorageRepository:
         """Fetch latest `config_snapshots` row (with `blocks`) and live curve operating point."""
 
         def _op(conn: Any) -> SettingsSnapshotData:
+            cal = _fetch_active_calibration(conn)
             snapshot: ConfigSnapshotRow | None = None
             latest_ts: datetime | None = None
             outdoor_c: float | None = None
@@ -1375,10 +1392,235 @@ class ReadOnlyStorageRepository:
 
             return SettingsSnapshotData(
                 snapshot=snapshot,
+                calibration=cal,
                 latest_telemetry_ts=latest_ts,
                 outdoor_temp_c=outdoor_c,
                 inlet_temp_c=inlet_c,
                 active_target_temp_c=target_c,
             )
+
+        return self._run_db(_op)
+
+    def fetch_latest_config_snapshot(self) -> ConfigSnapshotRow | None:
+        """Return the latest `config_snapshots` row including `blocks`, or None."""
+
+        def _op(conn: Any) -> ConfigSnapshotRow | None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        ts, fingerprint, reason, blocks, diff,
+                        poll_latency_ms, recovered_retries
+                    FROM config_snapshots
+                    ORDER BY ts DESC, id DESC
+                    LIMIT 1
+                    """
+                )
+                row = cur.fetchone()
+            if row is None:
+                return None
+            return ConfigSnapshotRow(
+                ts=_ensure_utc(row[0]),
+                fingerprint=str(row[1]),
+                reason=row[2],
+                blocks=dict(row[3] or {}),
+                diff=dict(row[4] or {}),
+                poll_latency_ms=float(row[5]),
+                recovered_retries=int(row[6]),
+            )
+
+        return self._run_db(_op)
+
+    def get_control_queue_summary(self, now_utc: datetime) -> ControlQueueSummary:
+        """Fetch latest fast diagnostic plus queue counts (safe pre-migration-003)."""
+        now_u = _ensure_utc(now_utc)
+        since_u = now_u - timedelta(hours=1)
+
+        def _op(conn: Any) -> ControlQueueSummary:
+            latest_diag: PollDiagnosticRow | None = None
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        ts, tier, ok, poll_latency_ms, batches_count,
+                        recovered_retries, error_count, errors
+                    FROM poll_diagnostics
+                    WHERE tier = 'fast'
+                    ORDER BY ts DESC
+                    LIMIT 1
+                    """
+                )
+                d_row = cur.fetchone()
+                if d_row is not None:
+                    latest_diag = _diagnostic_row_from_db(d_row)
+
+            pending_count = 0
+            writes_last_hour = 0
+            dry_runs_last_hour = 0
+            active_live: list[str] = []
+            active_dry: list[str] = []
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        SELECT
+                            COUNT(*) FILTER (WHERE status = 'queued' AND expires_at > %s),
+                            COUNT(*) FILTER (
+                                WHERE NOT dry_run
+                                  AND COALESCE(completed_at, created_at) >= %s
+                                  AND status IN ({_LIVE_RATE_STATUSES})
+                                  AND (status <> 'queued' OR expires_at > %s)
+                            ),
+                            COUNT(*) FILTER (
+                                WHERE dry_run AND created_at >= %s
+                            )
+                        FROM control_commands
+                        """,
+                        (now_u, since_u, now_u, since_u),
+                    )
+                    counts_row = cur.fetchone()
+                    if counts_row is not None:
+                        pending_count = int(counts_row[0] or 0)
+                        writes_last_hour = int(counts_row[1] or 0)
+                        dry_runs_last_hour = int(counts_row[2] or 0)
+
+                    cur.execute(
+                        """
+                        SELECT register_key, dry_run
+                        FROM control_commands
+                        WHERE status IN ('queued', 'executing')
+                          AND (status <> 'queued' OR expires_at > %s)
+                        """,
+                        (now_u,),
+                    )
+                    for reg_key, is_dry in cur.fetchall():
+                        if is_dry:
+                            active_dry.append(str(reg_key))
+                        else:
+                            active_live.append(str(reg_key))
+            except psycopg.errors.UndefinedTable:
+                pass
+
+            return ControlQueueSummary(
+                latest_fast_diag=latest_diag,
+                pending_count=pending_count,
+                writes_last_hour=writes_last_hour,
+                dry_runs_last_hour=dry_runs_last_hour,
+                active_live_registers=sorted(set(active_live)),
+                active_dry_run_registers=sorted(set(active_dry)),
+            )
+
+        return self._run_db(_op)
+
+    def list_control_commands(
+        self,
+        *,
+        limit: int = 30,
+        status: CommandStatus | None = None,
+        register_key: str | None = None,
+    ) -> list[ControlCommandRow]:
+        """List recent control commands (returns [] when migration 003 is not yet applied)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        if register_key is not None:
+            clauses.append("register_key = %s")
+            params.append(register_key)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+
+        def _op(conn: Any) -> list[ControlCommandRow]:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        SELECT {_CONTROL_COMMAND_SELECT_COLUMNS}
+                        FROM control_commands
+                        {where_sql}
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT %s
+                        """,
+                        params,
+                    )
+                    return [_control_command_row_from_db(r) for r in cur.fetchall()]
+            except psycopg.errors.UndefinedTable:
+                return []
+
+        return self._run_db(_op)
+
+    def get_control_command_with_events(
+        self,
+        command_id: int,
+    ) -> tuple[ControlCommandRow, list[ControlAuditRow]] | None:
+        """Fetch one control command and its ordered audit events, or None."""
+
+        def _op(conn: Any) -> tuple[ControlCommandRow, list[ControlAuditRow]] | None:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        SELECT {_CONTROL_COMMAND_SELECT_COLUMNS}
+                        FROM control_commands
+                        WHERE id = %s
+                        """,
+                        (command_id,),
+                    )
+                    row = cur.fetchone()
+                    if row is None:
+                        return None
+                    cmd = _control_command_row_from_db(row)
+                    cur.execute(
+                        f"""
+                        SELECT {_CONTROL_AUDIT_SELECT_COLUMNS}
+                        FROM control_audit_log
+                        WHERE command_id = %s
+                        ORDER BY id ASC
+                        """,
+                        (command_id,),
+                    )
+                    events = [_control_audit_row_from_db(r) for r in cur.fetchall()]
+                    return (cmd, events)
+            except psycopg.errors.UndefinedTable:
+                return None
+
+        return self._run_db(_op)
+
+    def list_control_audit(
+        self,
+        *,
+        limit: int = 50,
+        register_key: str | None = None,
+        event_type: AuditEventType | None = None,
+    ) -> list[ControlAuditRow]:
+        """List immutable audit log events (returns [] pre-migration-003)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if register_key is not None:
+            clauses.append("register_key = %s")
+            params.append(register_key)
+        if event_type is not None:
+            clauses.append("event_type = %s")
+            params.append(event_type)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+
+        def _op(conn: Any) -> list[ControlAuditRow]:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        SELECT {_CONTROL_AUDIT_SELECT_COLUMNS}
+                        FROM control_audit_log
+                        {where_sql}
+                        ORDER BY ts DESC, id DESC
+                        LIMIT %s
+                        """,
+                        params,
+                    )
+                    return [_control_audit_row_from_db(r) for r in cur.fetchall()]
+            except psycopg.errors.UndefinedTable:
+                return []
 
         return self._run_db(_op)
