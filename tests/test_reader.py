@@ -19,13 +19,24 @@ def test_compact_batch_plan_for_fw2325_register_map() -> None:
     batches = plan_contiguous_batches(reg_map.registers, max_block_size=36, max_gap=6)
     summary = [(b.fc, b.start, b.start + b.count - 1) for b in batches]
 
-    # Must coalesce into 5 compact blocks without polling FC04 or bridging large holes.
+    # Coalesce into compact FC01/FC02/FC03 blocks without FC04 or large holes.
     assert summary == [
+        (FunctionCode.COILS, 1, 2),
+        (FunctionCode.COILS, 38, 52),
+        (FunctionCode.COILS, 109, 109),
         (FunctionCode.DISCRETE_INPUTS, 0, 11),
         (FunctionCode.DISCRETE_INPUTS, 178, 183),
+        (FunctionCode.HOLDING_REGISTERS, 0, 15),
+        (FunctionCode.HOLDING_REGISTERS, 28, 29),
         (FunctionCode.HOLDING_REGISTERS, 182, 217),
+        (FunctionCode.HOLDING_REGISTERS, 218, 253),
+        (FunctionCode.HOLDING_REGISTERS, 254, 261),
+        (FunctionCode.HOLDING_REGISTERS, 276, 296),
         (FunctionCode.HOLDING_REGISTERS, 309, 309),
-        (FunctionCode.HOLDING_REGISTERS, 325, 335),
+        (FunctionCode.HOLDING_REGISTERS, 325, 338),
+        (FunctionCode.HOLDING_REGISTERS, 432, 459),
+        (FunctionCode.HOLDING_REGISTERS, 471, 476),
+        (FunctionCode.HOLDING_REGISTERS, 488, 488),
     ]
     assert all(fc != FunctionCode.INPUT_REGISTERS for fc, _, _ in summary)
 

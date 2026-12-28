@@ -8,10 +8,11 @@ device:
 
 registers:
   # =========================================================================
-  # Frozen Controller Timestamp Buffer (FC03 182..187 — unverified)
+  # Controller RTC Buffer (C101 — FC03 182..187)
+  # Refreshes on UI/clock events rather than ticking continuously; host UTC remains authoritative.
   # =========================================================================
   - key: rtc_year
-    name: Controller RTC Year
+    name: Controller RTC Year (C101)
     fc: 3
     address: 182
     data_type: uint16
@@ -19,11 +20,11 @@ registers:
     group: rtc
     poll_tier: slow
     verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    source: panel-matched-fw2325
+    notes: Matches C101 date year (26); refreshes on UI/clock events, host UTC remains authoritative.
 
   - key: rtc_month
-    name: Controller RTC Month
+    name: Controller RTC Month (C101)
     fc: 3
     address: 183
     data_type: uint16
@@ -31,11 +32,11 @@ registers:
     group: rtc
     poll_tier: slow
     verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    source: panel-matched-fw2325
+    notes: Matches C101 date month (12); refreshes on UI/clock events, host UTC remains authoritative.
 
   - key: rtc_day
-    name: Controller RTC Day
+    name: Controller RTC Day (C101)
     fc: 3
     address: 184
     data_type: uint16
@@ -43,35 +44,35 @@ registers:
     group: rtc
     poll_tier: slow
     verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    source: panel-matched-fw2325
+    notes: Matches C101 date day (28); refreshes on UI/clock events, host UTC remains authoritative.
 
   - key: rtc_hour
-    name: Controller RTC Hour
+    name: Controller RTC Hour (C101)
     fc: 3
     address: 185
     data_type: uint16
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: A/B-observed updating on C101 clock UI events (18->19->20); does not tick continuously over Modbus, host UTC remains authoritative.
 
   - key: rtc_minute
-    name: Controller RTC Minute
+    name: Controller RTC Minute (C101)
     fc: 3
     address: 186
     data_type: uint16
     scale: 1.0
     group: rtc
     poll_tier: slow
-    verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: A/B-observed updating on C101 clock UI events (56->19->31->32->48->1); does not tick continuously over Modbus, host UTC remains authoritative.
 
   - key: rtc_weekday
-    name: Controller RTC Weekday
+    name: Controller RTC Weekday (C101)
     fc: 3
     address: 187
     data_type: uint16
@@ -79,8 +80,8 @@ registers:
     group: rtc
     poll_tier: slow
     verified: false
-    source: panel-verified-fw2325
-    notes: Frozen timestamp buffer on FW 2325; host UTC timestamps are authoritative.
+    source: panel-matched-fw2325
+    notes: Matches C101 weekday (1=Monday); Sunday encoding (0 vs 7) unconfirmed.
 
   # =========================================================================
   # Verified Active Telemetry — Probes, Actuators & BLDC (FC03 188..206, 211)
@@ -465,6 +466,7 @@ registers:
     poll_tier: fast
     verified: false
     source: live-diff-candidate
+    notes: "Observed 1=ON/Active, 6=OFF/Standby (confirmed Dec 28 alongside FC01@40); remaining status codes unconfirmed."
 
   - key: unknown_eev_or_ctrl_309
     name: Secondary / EVI EEV Position (FC03@309)
@@ -646,6 +648,1542 @@ registers:
     verified: false
     source: live-diff-candidate
     notes: "Mirrors FC02@0 unit power-ON state (Dec 27 telemetry-correlated)."
+
+  # =========================================================================
+  # Configuration Coils (FC01 — A/B-verified against Carel panel Dec 28)
+  # =========================================================================
+  - key: chassis_crank_heater_enable
+    name: Enable Chassis / Crankcase Heater (U06)
+    fc: 1
+    address: 1
+    data_type: bool
+    group: config_pump_fan
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U06: Enable=True, Disable=False."
+
+  - key: auto_start_enable
+    name: Auto Start Enable (U09)
+    fc: 1
+    address: 2
+    data_type: bool
+    group: config_mode
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U09: Disable=False, Enable=True."
+
+  - key: timezone_onoff_enable
+    name: Timezone ON/OFF Schedule Enable (C102)
+    fc: 1
+    address: 38
+    data_type: bool
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C102: Enable=True, Disable=False."
+
+  - key: timezone_setpoint_enable
+    name: Timezone Setpoint Schedule Enable (C102)
+    fc: 1
+    address: 39
+    data_type: bool
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C102: Enable=True, Disable=False."
+
+  - key: unit_power_on
+    name: Unit Power ON/OFF
+    fc: 1
+    address: 40
+    data_type: bool
+    group: config_mode
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28: True=ON, False=OFF; turning OFF transitions FC03@217 from 1 to 6."
+
+  - key: pump_auto_enable
+    name: Circulation Pump Auto Mode (U05)
+    fc: 1
+    address: 47
+    data_type: bool
+    group: config_pump_fan
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U05 Pump auto: DISABLE=False, ENABLE=True."
+
+  - key: amb_temp_switch_enable
+    name: Ambient Temp Mode Switch Enable (U10)
+    fc: 1
+    address: 52
+    data_type: bool
+    group: config_mode
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U10: Disable=False, Enable=True; enabling switched FC03@0 from 1 to 4."
+
+  - key: antilegionella_enable
+    name: AntiLegionella Enable (U14)
+    fc: 1
+    address: 109
+    data_type: bool
+    group: config_antilegionella
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U14 Enable antileg.: NO=False, YES=True."
+
+  # =========================================================================
+  # Configuration & Setpoints — Usermask U00..U10 (FC03)
+  # =========================================================================
+  - key: work_mode
+    name: Work Mode Select (U00)
+    fc: 3
+    address: 0
+    data_type: enum
+    enum_values:
+      1: Heating
+      4: Auto / AmbTemp Switch (observed)
+    group: config_mode
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U00 (1=Heating, 4 observed when U10 AmbTemp Switch enabled); Cooling, Hot Water, Heat+HW, Cool+HW enum values unconfirmed."
+
+  - key: heating_setpoint
+    name: Heating Setpoint (U01)
+    fc: 3
+    address: 1
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U01 (28.5 -> 28.6 -> 28.5 °C)."
+
+  - key: cooling_setpoint
+    name: Cooling Setpoint (U01)
+    fc: 3
+    address: 2
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U01 Cooling setp. (25.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: hot_water_setpoint
+    name: Hot Water Setpoint (U01)
+    fc: 3
+    address: 3
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U01 Hotwater setp. (41.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: hot_water_temp_diff
+    name: Hot Water Temp Differential (U02)
+    fc: 3
+    address: 4
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U02 Hot water Temp.diff. (2.4 °C); pending individual ENTER-committed A/B test."
+
+  - key: cool_heat_temp_diff
+    name: Cool & Heat Temp Differential (U03)
+    fc: 3
+    address: 6
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U03 Cool and heat Temp.diff. (4.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: cool_heat_stop_temp_diff
+    name: Cool & Heat Stop Temp Differential (U03)
+    fc: 3
+    address: 7
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U03 Cool and heat Stop temp.diff. (2.5 °C); pending individual ENTER-committed A/B test."
+
+  - key: pid_kp
+    name: PID Proportional Band Kp (U04)
+    fc: 3
+    address: 8
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U04 PID Kp (5.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: pid_integral_s
+    name: PID Integral Time (U04)
+    fc: 3
+    address: 9
+    data_type: uint16
+    scale: 1.0
+    unit: s
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U04 PID Integral (200 s); pending individual ENTER-committed A/B test."
+
+  - key: pid_differential_s
+    name: PID Differential Time (U04)
+    fc: 3
+    address: 10
+    data_type: uint16
+    scale: 1.0
+    unit: s
+    group: config_setpoints
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U04 PID Differential (0 s); pending individual ENTER-committed A/B test."
+
+  - key: pump_work_mode
+    name: Circulation Pump Work Mode (U05)
+    fc: 3
+    address: 11
+    data_type: enum
+    enum_values:
+      0: Normal
+      1: Interval / Demand (unconfirmed label)
+    group: config_pump_fan
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U05 (0 -> 1 -> 0); 0=Normal confirmed, exact panel label for 1 (Interval vs Demand) and whether 2 exists are unconfirmed."
+
+  - key: fan_mode
+    name: Fan Mode (U06)
+    fc: 3
+    address: 12
+    data_type: enum
+    enum_values:
+      2: EcoMode
+    group: config_pump_fan
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U06 Fan mode (2=EcoMode); other mode integers (Normal/Night/etc.) unconfirmed."
+
+  - key: aux_heater_comp_delay_min
+    name: Heater Control Compressor Delay (U07)
+    fc: 3
+    address: 13
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_pump_fan
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U07 Comp.delay (5 min); pending individual ENTER-committed A/B test."
+
+  - key: aux_heater_ext_temp_setpoint
+    name: Heater Control External Temp Setpoint (U07)
+    fc: 3
+    address: 14
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_pump_fan
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U07 Ext.temp.setp. (-15.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: pump_delta_temp_setpoint
+    name: Pump Control Delta Temp Setpoint (U08)
+    fc: 3
+    address: 15
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_pump_fan
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U08 Delta temp.set (20.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: amb_temp_switch_setpoint
+    name: Ambient Temp Switch Setpoint (U10)
+    fc: 3
+    address: 28
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_mode
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U10 AmbTemp Switch Setp. (15.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: amb_temp_switch_diff
+    name: Ambient Temp Switch Differential (U10)
+    fc: 3
+    address: 29
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_mode
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U10 Amb Temp.diff (4.0 °C); pending individual ENTER-committed A/B test."
+
+  - key: active_target_temp_candidate
+    name: Active Calculated Target Temperature (Candidate)
+    fc: 3
+    address: 488
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_mode
+    poll_tier: slow
+    verified: false
+    source: live-diff-candidate
+    notes: "Observed reacting to Eco curve / mode switching (30.2 -> 35.7 -> 30.2 °C on U10 AmbTemp switch toggle, Dec 28)."
+
+  # =========================================================================
+  # Configuration — Eco Mode Curves U11..U13 (FC03 276..296, 336..338)
+  # =========================================================================
+  - key: eco_cool_x1_temp
+    name: Eco Mode Cool AmbTemp X1 (U11)
+    fc: 3
+    address: 276
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 X1 (19.7 °C)."
+
+  - key: eco_cool_x2_temp
+    name: Eco Mode Cool AmbTemp X2 (U11)
+    fc: 3
+    address: 277
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 X2 (25.0 °C)."
+
+  - key: eco_cool_x3_temp
+    name: Eco Mode Cool AmbTemp X3 (U11)
+    fc: 3
+    address: 278
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 X3 (30.0 °C)."
+
+  - key: eco_cool_x4_temp
+    name: Eco Mode Cool AmbTemp X4 (U11)
+    fc: 3
+    address: 279
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 X4 (35.0 °C)."
+
+  - key: eco_cool_y1_temp
+    name: Eco Mode Cool Setpoint Y1 (U11)
+    fc: 3
+    address: 336
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 Y1 (40.5 °C); located in upper curve tail block (336..338)."
+
+  - key: eco_cool_y2_temp
+    name: Eco Mode Cool Setpoint Y2 (U11)
+    fc: 3
+    address: 288
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 Y2 (15.0 °C)."
+
+  - key: eco_cool_y3_temp
+    name: Eco Mode Cool Setpoint Y3 (U11)
+    fc: 3
+    address: 289
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 Y3 (12.0 °C)."
+
+  - key: eco_cool_y4_temp
+    name: Eco Mode Cool Setpoint Y4 (U11)
+    fc: 3
+    address: 290
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U11 Y4 (12.0 °C)."
+
+  - key: eco_heat_x1_temp
+    name: Eco Mode Heat AmbTemp X1 (U12)
+    fc: 3
+    address: 280
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 X1 (-9.6 °C)."
+
+  - key: eco_heat_x2_temp
+    name: Eco Mode Heat AmbTemp X2 (U12)
+    fc: 3
+    address: 281
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 X2 (-2.5 °C)."
+
+  - key: eco_heat_x3_temp
+    name: Eco Mode Heat AmbTemp X3 (U12)
+    fc: 3
+    address: 282
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 X3 (2.7 °C)."
+
+  - key: eco_heat_x4_temp
+    name: Eco Mode Heat AmbTemp X4 (U12)
+    fc: 3
+    address: 283
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 X4 (9.6 °C)."
+
+  - key: eco_heat_y1_temp
+    name: Eco Mode Heat Setpoint Y1 (U12)
+    fc: 3
+    address: 291
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U12 Y1 (32.1 -> 32.0 -> 32.1 °C)."
+
+  - key: eco_heat_y2_temp
+    name: Eco Mode Heat Setpoint Y2 (U12)
+    fc: 3
+    address: 292
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 Y2 (31.3 °C)."
+
+  - key: eco_heat_y3_temp
+    name: Eco Mode Heat Setpoint Y3 (U12)
+    fc: 3
+    address: 293
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 Y3 (30.6 °C)."
+
+  - key: eco_heat_y4_temp
+    name: Eco Mode Heat Setpoint Y4 (U12)
+    fc: 3
+    address: 337
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U12 Y4 (29.9 °C); located in upper curve tail block (336..338)."
+
+  - key: eco_hot_water_x1_temp
+    name: Eco Mode Hot Water AmbTemp X1 (U13)
+    fc: 3
+    address: 284
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 X1 (0.0 °C)."
+
+  - key: eco_hot_water_x2_temp
+    name: Eco Mode Hot Water AmbTemp X2 (U13)
+    fc: 3
+    address: 285
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 X2 (10.0 °C)."
+
+  - key: eco_hot_water_x3_temp
+    name: Eco Mode Hot Water AmbTemp X3 (U13)
+    fc: 3
+    address: 286
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 X3 (19.8 °C)."
+
+  - key: eco_hot_water_x4_temp
+    name: Eco Mode Hot Water AmbTemp X4 (U13)
+    fc: 3
+    address: 287
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 X4 (29.9 °C)."
+
+  - key: eco_hot_water_y1_temp
+    name: Eco Mode Hot Water Setpoint Y1 (U13)
+    fc: 3
+    address: 294
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 Y1 (36.9 °C)."
+
+  - key: eco_hot_water_y2_temp
+    name: Eco Mode Hot Water Setpoint Y2 (U13)
+    fc: 3
+    address: 295
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 Y2 (35.1 °C)."
+
+  - key: eco_hot_water_y3_temp
+    name: Eco Mode Hot Water Setpoint Y3 (U13)
+    fc: 3
+    address: 296
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U13 Y3 (32.0 °C)."
+
+  - key: eco_hot_water_y4_temp
+    name: Eco Mode Hot Water Setpoint Y4 (U13)
+    fc: 3
+    address: 338
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_eco_curve
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-observed Dec 28 on U13 Y4 (40.6 -> 40.7 °C); located in upper curve tail block (336..338)."
+
+  # =========================================================================
+  # Configuration — Schedules: TIMER1 C103/C103-1 (FC03 218..245)
+  # =========================================================================
+  - key: timer1_mon_on_hour
+    name: TIMER1 Monday ON Hour (C103)
+    fc: 3
+    address: 218
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_mon_on_min
+    name: TIMER1 Monday ON Minute (C103)
+    fc: 3
+    address: 219
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_tue_on_hour
+    name: TIMER1 Tuesday ON Hour (C103)
+    fc: 3
+    address: 220
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C103 (7 -> 6)."
+
+  - key: timer1_tue_on_min
+    name: TIMER1 Tuesday ON Minute (C103)
+    fc: 3
+    address: 221
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_wed_on_hour
+    name: TIMER1 Wednesday ON Hour (C103)
+    fc: 3
+    address: 222
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_wed_on_min
+    name: TIMER1 Wednesday ON Minute (C103)
+    fc: 3
+    address: 223
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_thu_on_hour
+    name: TIMER1 Thursday ON Hour (C103)
+    fc: 3
+    address: 224
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_thu_on_min
+    name: TIMER1 Thursday ON Minute (C103)
+    fc: 3
+    address: 225
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_fri_on_hour
+    name: TIMER1 Friday ON Hour (C103-1)
+    fc: 3
+    address: 226
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_fri_on_min
+    name: TIMER1 Friday ON Minute (C103-1)
+    fc: 3
+    address: 227
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sat_on_hour
+    name: TIMER1 Saturday ON Hour (C103-1)
+    fc: 3
+    address: 228
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sat_on_min
+    name: TIMER1 Saturday ON Minute (C103-1)
+    fc: 3
+    address: 229
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sun_on_hour
+    name: TIMER1 Sunday ON Hour (C103-1)
+    fc: 3
+    address: 230
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sun_on_min
+    name: TIMER1 Sunday ON Minute (C103-1)
+    fc: 3
+    address: 231
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_mon_off_hour
+    name: TIMER1 Monday OFF Hour (C103)
+    fc: 3
+    address: 232
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_mon_off_min
+    name: TIMER1 Monday OFF Minute (C103)
+    fc: 3
+    address: 233
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_tue_off_hour
+    name: TIMER1 Tuesday OFF Hour (C103)
+    fc: 3
+    address: 234
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_tue_off_min
+    name: TIMER1 Tuesday OFF Minute (C103)
+    fc: 3
+    address: 235
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_wed_off_hour
+    name: TIMER1 Wednesday OFF Hour (C103)
+    fc: 3
+    address: 236
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_wed_off_min
+    name: TIMER1 Wednesday OFF Minute (C103)
+    fc: 3
+    address: 237
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_thu_off_hour
+    name: TIMER1 Thursday OFF Hour (C103)
+    fc: 3
+    address: 238
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_thu_off_min
+    name: TIMER1 Thursday OFF Minute (C103)
+    fc: 3
+    address: 239
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_fri_off_hour
+    name: TIMER1 Friday OFF Hour (C103-1)
+    fc: 3
+    address: 240
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_fri_off_min
+    name: TIMER1 Friday OFF Minute (C103-1)
+    fc: 3
+    address: 241
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sat_off_hour
+    name: TIMER1 Saturday OFF Hour (C103-1)
+    fc: 3
+    address: 242
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sat_off_min
+    name: TIMER1 Saturday OFF Minute (C103-1)
+    fc: 3
+    address: 243
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sun_off_hour
+    name: TIMER1 Sunday OFF Hour (C103-1)
+    fc: 3
+    address: 244
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  - key: timer1_sun_off_min
+    name: TIMER1 Sunday OFF Minute (C103-1)
+    fc: 3
+    address: 245
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+
+  # =========================================================================
+  # Configuration — Schedules: TIMER2 C104/C104-1 (FC03 432..459)
+  # =========================================================================
+  - key: timer2_mon_on_hour
+    name: TIMER2 Monday ON Hour (C104)
+    fc: 3
+    address: 432
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C104 (0 -> 1 -> 0)."
+
+  - key: timer2_mon_on_min
+    name: TIMER2 Monday ON Minute (C104)
+    fc: 3
+    address: 433
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_tue_on_hour
+    name: TIMER2 Tuesday ON Hour (C104)
+    fc: 3
+    address: 434
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_tue_on_min
+    name: TIMER2 Tuesday ON Minute (C104)
+    fc: 3
+    address: 435
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_wed_on_hour
+    name: TIMER2 Wednesday ON Hour (C104)
+    fc: 3
+    address: 436
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_wed_on_min
+    name: TIMER2 Wednesday ON Minute (C104)
+    fc: 3
+    address: 437
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_thu_on_hour
+    name: TIMER2 Thursday ON Hour (C104)
+    fc: 3
+    address: 438
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_thu_on_min
+    name: TIMER2 Thursday ON Minute (C104)
+    fc: 3
+    address: 439
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_fri_on_hour
+    name: TIMER2 Friday ON Hour (C104-1)
+    fc: 3
+    address: 440
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C104-1 (0 -> 1 -> 0)."
+
+  - key: timer2_fri_on_min
+    name: TIMER2 Friday ON Minute (C104-1)
+    fc: 3
+    address: 441
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sat_on_hour
+    name: TIMER2 Saturday ON Hour (C104-1)
+    fc: 3
+    address: 442
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sat_on_min
+    name: TIMER2 Saturday ON Minute (C104-1)
+    fc: 3
+    address: 443
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sun_on_hour
+    name: TIMER2 Sunday ON Hour (C104-1)
+    fc: 3
+    address: 444
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sun_on_min
+    name: TIMER2 Sunday ON Minute (C104-1)
+    fc: 3
+    address: 445
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_mon_off_hour
+    name: TIMER2 Monday OFF Hour (C104)
+    fc: 3
+    address: 446
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C104 (0 -> 1 -> 0)."
+
+  - key: timer2_mon_off_min
+    name: TIMER2 Monday OFF Minute (C104)
+    fc: 3
+    address: 447
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_tue_off_hour
+    name: TIMER2 Tuesday OFF Hour (C104)
+    fc: 3
+    address: 448
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_tue_off_min
+    name: TIMER2 Tuesday OFF Minute (C104)
+    fc: 3
+    address: 449
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_wed_off_hour
+    name: TIMER2 Wednesday OFF Hour (C104)
+    fc: 3
+    address: 450
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_wed_off_min
+    name: TIMER2 Wednesday OFF Minute (C104)
+    fc: 3
+    address: 451
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_thu_off_hour
+    name: TIMER2 Thursday OFF Hour (C104)
+    fc: 3
+    address: 452
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_thu_off_min
+    name: TIMER2 Thursday OFF Minute (C104)
+    fc: 3
+    address: 453
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_fri_off_hour
+    name: TIMER2 Friday OFF Hour (C104-1)
+    fc: 3
+    address: 454
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_fri_off_min
+    name: TIMER2 Friday OFF Minute (C104-1)
+    fc: 3
+    address: 455
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sat_off_hour
+    name: TIMER2 Saturday OFF Hour (C104-1)
+    fc: 3
+    address: 456
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sat_off_min
+    name: TIMER2 Saturday OFF Minute (C104-1)
+    fc: 3
+    address: 457
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sun_off_hour
+    name: TIMER2 Sunday OFF Hour (C104-1)
+    fc: 3
+    address: 458
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: timer2_sun_off_min
+    name: TIMER2 Sunday OFF Minute (C104-1)
+    fc: 3
+    address: 459
+    data_type: uint16
+    scale: 1.0
+    unit: min
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  # =========================================================================
+  # Configuration — Schedules: Timezone 1..4 Setpoints C105..C108 (FC03 246..261)
+  # Stride 4 (+0 Cooling, +1 unused/reserved, +2 Heating, +3 Tank); H:M times unmapped in 0..500.
+  # =========================================================================
+  - key: tz1_cooling_temp
+    name: Timezone 1 Cooling Temp (C105)
+    fc: 3
+    address: 246
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz1_heating_temp
+    name: Timezone 1 Heating Temp (C105)
+    fc: 3
+    address: 248
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz1_tank_temp
+    name: Timezone 1 Tank Temp (C105)
+    fc: 3
+    address: 249
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C105 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz2_cooling_temp
+    name: Timezone 2 Cooling Temp (C106)
+    fc: 3
+    address: 250
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz2_heating_temp
+    name: Timezone 2 Heating Temp (C106)
+    fc: 3
+    address: 252
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz2_tank_temp
+    name: Timezone 2 Tank Temp (C106)
+    fc: 3
+    address: 253
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on C106 (0.0 -> 0.1 -> 0.0 °C)."
+
+  - key: tz3_cooling_temp
+    name: Timezone 3 Cooling Temp (C107)
+    fc: 3
+    address: 254
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: tz3_heating_temp
+    name: Timezone 3 Heating Temp (C107)
+    fc: 3
+    address: 256
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: tz3_tank_temp
+    name: Timezone 3 Tank Temp (C107)
+    fc: 3
+    address: 257
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: tz4_cooling_temp
+    name: Timezone 4 Cooling Temp (C108)
+    fc: 3
+    address: 258
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: tz4_heating_temp
+    name: Timezone 4 Heating Temp (C108)
+    fc: 3
+    address: 260
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  - key: tz4_tank_temp
+    name: Timezone 4 Tank Temp (C108)
+    fc: 3
+    address: 261
+    data_type: int16
+    scale: 0.1
+    unit: "°C"
+    group: config_schedules
+    poll_tier: slow
+    verified: false
+    source: panel-stride-inferred-fw2325
+
+  # =========================================================================
+  # Configuration — AntiLegionella U14 (FC03 471..476)
+  # =========================================================================
+  - key: antilegionella_temp_setpoint
+    name: AntiLegionella Temp Setpoint (U14)
+    fc: 3
+    address: 471
+    data_type: float32
+    word_order: big
+    scale: 1.0
+    unit: "°C"
+    group: config_antilegionella
+    poll_tier: slow
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 28 on U14 (65.0 -> 65.2 -> 65.5 -> 65.0 °C); IEEE-754 big-endian float32 occupying FC03 471..472."
+
+  - key: antilegionella_weekday
+    name: AntiLegionella Weekday (U14)
+    fc: 3
+    address: 473
+    data_type: uint16
+    scale: 1.0
+    group: config_antilegionella
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U14 TIMER day (1=MON); Sunday encoding (0 vs 7) unconfirmed."
+
+  - key: antilegionella_start_hour
+    name: AntiLegionella Start Hour (U14)
+    fc: 3
+    address: 474
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_antilegionella
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U14 TIMER start hour (08:00)."
+
+  - key: antilegionella_end_hour
+    name: AntiLegionella End Hour (U14)
+    fc: 3
+    address: 476
+    data_type: uint16
+    scale: 1.0
+    unit: h
+    group: config_antilegionella
+    poll_tier: slow
+    verified: false
+    source: panel-matched-fw2325
+    notes: "Matches U14 TIMER end hour (11:00); FC03@475=0 may be start minute or unused."
 
 raw_blocks:
   - key: raw_fc02_io_0_14
