@@ -15,11 +15,29 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
+from sprsun_monitor.api.control_routes import control_router
 from sprsun_monitor.api.routes import router as api_router
-from sprsun_monitor.config import ApiConfig, DatabaseConfig, PollerConfig, WeatherConfig
+from sprsun_monitor.config import (
+    RW_POOL_MAX_SIZE,
+    RW_POOL_MIN_SIZE,
+    ApiConfig,
+    ControlConfig,
+    DatabaseConfig,
+    PollerConfig,
+    WeatherConfig,
+)
 from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
-from sprsun_monitor.storage.models import StorageTimeoutError, StorageUnavailableError
+from sprsun_monitor.storage.control_repository import ControlWriteRepository
+from sprsun_monitor.storage.models import (
+    CalibrationNotFoundError,
+    ControlQueueConflictError,
+    ControlRateLimitError,
+    ControlSchemaNotReadyError,
+    ControlStaleStateError,
+    StorageTimeoutError,
+    StorageUnavailableError,
+)
 from sprsun_monitor.storage.read_repository import ReadOnlyStorageRepository
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -42,18 +60,21 @@ class CacheControlStaticFiles(StaticFiles):
 def create_app(
     *,
     repo: Any | None = None,
+    write_repo: Any | None = None,
     reg_map: RegisterMap | None = None,
     api_cfg: ApiConfig | None = None,
     db_cfg: DatabaseConfig | None = None,
     weather_cfg: WeatherConfig | None = None,
+    control_cfg: ControlConfig | None = None,
     fast_interval_s: float | None = None,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     static_dir: Path | None = None,
 ) -> FastAPI:
-    """Create the read-only FastAPI dashboard and query service."""
+    """Create the FastAPI dashboard, query, and Phase 4b control/calibration service."""
     resolved_api_cfg = api_cfg or ApiConfig()
     resolved_db_cfg = db_cfg or DatabaseConfig()
     resolved_weather_cfg = weather_cfg or WeatherConfig()
+    resolved_control_cfg = control_cfg if control_cfg is not None else ControlConfig()
     resolved_reg_map = reg_map or load_register_map(resolved_api_cfg.registers_path)
     resolved_fast_interval = (
         fast_interval_s if fast_interval_s is not None else PollerConfig().fast_interval_s
@@ -62,15 +83,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        pool: psycopg_pool.ConnectionPool[Any] | None = None
-        if repo is not None:
-            app.state.repo = repo
-        else:
-            options = (
+        ro_pool: psycopg_pool.ConnectionPool[Any] | None = None
+        rw_pool: psycopg_pool.ConnectionPool[Any] | None = None
+
+        if repo is None and write_repo is None:
+            ro_options = (
                 f"-c statement_timeout={resolved_api_cfg.statement_timeout_ms} "
                 "-c default_transaction_read_only=on"
             )
-            pool = psycopg_pool.ConnectionPool(
+            ro_pool = psycopg_pool.ConnectionPool(
                 conninfo=resolved_db_cfg.build_dsn(),
                 min_size=resolved_api_cfg.pool_min_size,
                 max_size=resolved_api_cfg.pool_max_size,
@@ -79,27 +100,49 @@ def create_app(
                 kwargs={
                     "autocommit": True,
                     "connect_timeout": resolved_db_cfg.connect_timeout_s,
-                    "options": options,
+                    "options": ro_options,
                 },
             )
-            app.state.repo = ReadOnlyStorageRepository(pool)
+            app.state.repo = ReadOnlyStorageRepository(ro_pool)
+
+            rw_options = f"-c statement_timeout={resolved_db_cfg.statement_timeout_ms}"
+            rw_pool = psycopg_pool.ConnectionPool(
+                conninfo=resolved_db_cfg.build_dsn(),
+                min_size=RW_POOL_MIN_SIZE,
+                max_size=RW_POOL_MAX_SIZE,
+                timeout=resolved_api_cfg.pool_timeout_s,
+                open=True,
+                kwargs={
+                    "autocommit": True,
+                    "connect_timeout": resolved_db_cfg.connect_timeout_s,
+                    "options": rw_options,
+                },
+            )
+            app.state.write_repo = ControlWriteRepository(rw_pool)
+        else:
+            app.state.repo = repo
+            app.state.write_repo = write_repo
 
         try:
             yield
         finally:
-            if pool is not None:
-                pool.close()
+            if rw_pool is not None:
+                rw_pool.close()
+            if ro_pool is not None:
+                ro_pool.close()
 
     app = FastAPI(
         title="Sprsun Select CGK-025V3L Monitor",
-        description="Read-only telemetry, virtual energy, and diagnostic query API.",
+        description="Telemetry, virtual energy, diagnostics, and gated control API.",
         version="0.1.0",
         lifespan=lifespan,
     )
     app.state.repo = repo
+    app.state.write_repo = write_repo
     app.state.reg_map = resolved_reg_map
     app.state.api_cfg = resolved_api_cfg
     app.state.weather_cfg = resolved_weather_cfg
+    app.state.control_cfg = resolved_control_cfg
     app.state.fast_interval_s = resolved_fast_interval
     app.state.now_fn = now_fn
 
@@ -109,17 +152,48 @@ def create_app(
     def _handle_storage_timeout(_request: Request, exc: StorageTimeoutError) -> JSONResponse:
         return JSONResponse(status_code=504, content={"detail": str(exc)})
 
+    @app.exception_handler(ControlSchemaNotReadyError)
+    def _handle_control_schema_not_ready(
+        _request: Request, exc: ControlSchemaNotReadyError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     @app.exception_handler(StorageUnavailableError)
     def _handle_storage_unavailable(
         _request: Request, exc: StorageUnavailableError
     ) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
+    @app.exception_handler(ControlQueueConflictError)
+    def _handle_control_conflict(
+        _request: Request, exc: ControlQueueConflictError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(ControlStaleStateError)
+    def _handle_control_stale(
+        _request: Request, exc: ControlStaleStateError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(ControlRateLimitError)
+    def _handle_control_rate_limit(
+        _request: Request, exc: ControlRateLimitError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=429, content={"detail": str(exc)})
+
+    @app.exception_handler(CalibrationNotFoundError)
+    def _handle_calibration_not_found(
+        _request: Request, exc: CalibrationNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
     @app.exception_handler(ValueError)
     def _handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     app.include_router(api_router)
+    app.include_router(control_router)
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
