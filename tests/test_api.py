@@ -40,6 +40,7 @@ from sprsun_monitor.storage.models import (
     LiveSnapshotData,
     PollDiagnosticRow,
     RelayBitStats,
+    SettingsSnapshotData,
     StorageTimeoutError,
     StorageUnavailableError,
     TelemetryBucketRow,
@@ -76,6 +77,7 @@ class FakeReadRepository:
         self.energy_profile: EnergyTemperatureProfile | None = None
         self.current_weather: WeatherHourlyRow | None = None
         self.weather_result: WeatherQueryResult | None = None
+        self.settings_data: SettingsSnapshotData | None = None
         self.last_calls: dict[str, Any] = {}
 
     def _check(self) -> None:
@@ -278,6 +280,13 @@ class FakeReadRepository:
         self._check()
         self.last_calls["config_snapshots"] = (limit, reason)
         return list(self.snapshots)
+
+    def fetch_latest_settings_snapshot(self) -> SettingsSnapshotData:
+        self._check()
+        self.last_calls["settings_snapshot"] = True
+        if self.settings_data is not None:
+            return self.settings_data
+        return SettingsSnapshotData()
 
     def query_energy_temperature_profile(
         self,
@@ -750,6 +759,8 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert index_res.headers.get("cache-control") == "no-cache"
     assert '<html lang="pl">' in index_res.text
     assert "/static/i18n.js" in index_res.text
+    assert "/static/settings.js" in index_res.text
+    assert 'data-tab="settings"' in index_res.text
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
     vendor_res = client.get("/static/vendor/echarts.min.js")
@@ -760,6 +771,11 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     app_js = client.get("/static/app.js")
     assert app_js.status_code == 200
     assert app_js.headers.get("cache-control") == "no-cache"
+
+    settings_js = client.get("/static/settings.js")
+    assert settings_js.status_code == 200
+    assert settings_js.headers.get("cache-control") == "no-cache"
+    assert "renderSettings" in settings_js.text
 
     i18n_js = client.get("/static/i18n.js")
     assert i18n_js.status_code == 200
@@ -1038,3 +1054,128 @@ def test_live_cop_and_weather_across_states(
     assert live_b["cop"]["est_thermal_kw"] is None
     assert live_b["cop"]["est_cop_system"] is None
     assert live_b["cop"]["carnot_efficiency_ratio"] is None
+
+
+def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> None:
+    from sprsun_monitor.api.metadata import enrich_config_diff
+
+    live_yaml = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+    reg_map = load_register_map(live_yaml)
+    client, repo = _make_client(reg_map)
+
+    # 1. Empty DB degrades cleanly
+    empty_res = client.get("/api/v1/settings")
+    assert empty_res.status_code == 200
+    empty_body = empty_res.json()
+    assert empty_body["has_snapshot"] is False
+    assert empty_body["is_partial_legacy"] is False
+    assert len(empty_body["missing_blocks"]) == 10
+    assert len(empty_body["manual_hardware"]) == 5
+
+    # 2. Legacy 3-block partial snapshot -> is_partial_legacy=True, missing curves/timers None
+    legacy_coils = [False] * 60
+    legacy_coils[40] = True
+    legacy_hr = [0] * 51
+    legacy_hr[0] = 2  # unconfirmed enum code -> enum_label must fall back to None
+    legacy_hr[1] = 285  # 28.5 C
+    legacy_hr[14] = (-150) & 0xFFFF  # -15.0 C
+    repo.settings_data = SettingsSnapshotData(
+        snapshot=ConfigSnapshotRow(
+            ts=NOW_UTC - timedelta(minutes=10),
+            fingerprint="legacy-fp",
+            reason="startup",
+            blocks={
+                "raw_fc01_coils_0_59": legacy_coils,
+                "raw_fc03_config_0_50": legacy_hr,
+                "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+            },
+            diff={},
+            poll_latency_ms=110.0,
+        ),
+        latest_telemetry_ts=NOW_UTC,
+        outdoor_temp_c=1.2,
+        inlet_temp_c=29.8,
+        active_target_temp_c=30.2,
+    )
+    leg_res = client.get("/api/v1/settings")
+    assert leg_res.status_code == 200
+    leg = leg_res.json()
+    assert leg["has_snapshot"] is True
+    assert leg["is_partial_legacy"] is True
+    assert leg["firmware_version"] == "2325 00"
+    assert "raw_fc03_eco_curves_276_296" in leg["missing_blocks"]
+    pm_by_key = {p["key"]: p for p in leg["groups"]["power_mode"]}
+    assert pm_by_key["unit_power_on"]["value"] is True
+    assert pm_by_key["work_mode"]["value"] == 2
+    assert pm_by_key["work_mode"]["enum_label"] is None
+    assert leg["groups"]["curves_setpoints"]["heat"][0]["x_c"] is None
+    assert leg["groups"]["curves_setpoints"]["active_target_temp_c"] == pytest.approx(30.2)
+    assert leg["groups"]["clock_schedule"]["timer1"][0]["on_time"] is None
+
+    # 3. Full 10-block snapshot: float32 rounded 65.2, signed -9.6, RTC write_candidate=False
+    schedules = [0] * 44
+    schedules[0], schedules[1] = 6, 0  # TIMER1 Mon ON 06:00
+    schedules[14], schedules[15] = 19, 30  # TIMER1 Mon OFF 19:30
+    schedules[28] = 10  # tz1_cooling_temp = 1.0 C
+    eco_main = [0] * 21
+    eco_main[4] = (-96) & 0xFFFF  # eco_heat_x1_temp = -9.6 C
+    eco_main[15] = 321  # eco_heat_y1_temp = 32.1 C
+    full_blocks: dict[str, list[int] | list[bool]] = {
+        "raw_fc01_coils_0_59": legacy_coils,
+        "raw_fc01_antileg_109": [True],
+        "raw_fc03_config_0_50": legacy_hr,
+        "raw_fc03_rtc_182_187": [26, 12, 28, 20, 45, 1],
+        "raw_fc03_schedules_218_261": schedules,
+        "raw_fc03_eco_curves_276_296": eco_main,
+        "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+        "raw_fc03_eco_tail_336_338": [405, 299, 406],
+        "raw_fc03_timer2_432_459": [0] * 28,
+        "raw_fc03_antileg_471_476": [17026, 26214, 1, 8, 0, 11],
+    }
+    repo.settings_data = repo.settings_data.model_copy(
+        update={
+            "snapshot": ConfigSnapshotRow(
+                ts=NOW_UTC,
+                fingerprint="full-fp",
+                reason="changed",
+                blocks=full_blocks,
+                diff={},
+                poll_latency_ms=140.0,
+            )
+        }
+    )
+    full_res = client.get("/api/v1/settings")
+    assert full_res.status_code == 200
+    full = full_res.json()
+    assert full["has_snapshot"] is True
+    assert full["is_partial_legacy"] is False
+    assert full["missing_blocks"] == []
+
+    dh_by_key = {p["key"]: p for p in full["groups"]["defrost_heaters"]}
+    assert dh_by_key["antilegionella_enable"]["value"] is True
+    assert dh_by_key["antilegionella_temp_setpoint"]["value"] == 65.2
+    assert dh_by_key["aux_heater_ext_temp_setpoint"]["value"] == pytest.approx(-15.0)
+    assert full["groups"]["curves_setpoints"]["heat"][0]["x_c"] == pytest.approx(-9.6)
+    assert full["groups"]["curves_setpoints"]["heat"][0]["y_c"] == pytest.approx(32.1)
+    assert full["groups"]["curves_setpoints"]["heat"][3]["y_c"] == pytest.approx(29.9)
+    assert full["groups"]["clock_schedule"]["rtc"]["formatted"] == "2026-12-28 20:45"
+    for rtc_param in full["groups"]["clock_schedule"]["rtc"]["params"]:
+        assert rtc_param["control_mode"] == "readonly_status"
+        assert rtc_param["write_candidate"] is False
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_time"] == "06:00"
+    assert full["groups"]["clock_schedule"]["timer1"][0]["off_time"] == "19:30"
+    assert full["groups"]["clock_schedule"]["timer1"][0]["is_active"] is True
+    assert full["groups"]["clock_schedule"]["timezones"][0]["cooling_temp"]["value"] == (
+        pytest.approx(1.0)
+    )
+
+    # 4. Multi-register float32 diff enrichment preserves key, word index, and verified=True
+    enriched = enrich_config_diff(
+        {"fc3:471": {"old": 17026, "new": 17027}, "fc3:472": {"old": 0, "new": 26214}},
+        reg_map,
+    )
+    assert enriched[0].key == "antilegionella_temp_setpoint"
+    assert enriched[0].verified is True
+    assert "(word 1/2)" in enriched[0].name
+    assert enriched[1].key == "antilegionella_temp_setpoint"
+    assert "(word 2/2)" in enriched[1].name

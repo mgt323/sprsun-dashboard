@@ -5,7 +5,8 @@ Strictly **read-only** Python 3.13 (`pymodbus`) monitoring pipeline and local we
 RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
 
 See [docs/STATUS.md](docs/STATUS.md) for full engineering history, physical hydraulic topology,
-Modbus register caveats, and open items.
+Modbus register caveats, and open items, and [docs/registers_reference.md](docs/registers_reference.md)
+for the complete Carel FW 2325 register map (`FC01`/`FC02`/`FC03`) and unconfirmed items.
 
 ## Safety Guarantee (Zero Writes)
 
@@ -71,6 +72,10 @@ stack, inline SVGs, no external requests) with Polish default and live `PL | EN`
   (excludes defrost and 3-min post-defrost soak).
 - **Diagnostics:** EW11/poller latency & retry stats, relay timelines, error log, slow-tier config
   snapshot diffs, and read-only active `power_calibration` view.
+- **Settings (`Ustawienia`):** Read-only Carel configuration snapshot (`GET /api/v1/settings`)
+  grouped into 6 sections with verification badges, interactive `U12` Eco heating curve with live
+  `B3` operating point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, and
+  manual boiler-room hardware notes.
 
 ## Virtual Power Calibration
 
@@ -120,7 +125,7 @@ uv run pytest -m integration -v
 | **3.2** | Polish default localization & live `PL \| EN` switcher | Done (merged) |
 | **3.3** | Open-Meteo `weather` service, frost risk, estimated COP / Carnot analytics | Done (merged) |
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
-| **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Planned |
+| **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Planned |
 | **4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, change history | Planned |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |

@@ -25,6 +25,7 @@ _DIFF_KEY_RE = re.compile(r"^fc(\d+):(\d+)$", re.IGNORECASE)
 _PLOTTED_CANDIDATE_SERIES_KEYS: dict[str, str] = {
     "unit_status_candidate": "unit_status_candidate",
     "drive_temp_candidate": "drive_temp_candidate",
+    "active_target_temp_candidate": "active_target_temp_candidate",
 }
 
 _REGISTER_TO_SERIES_KEY: dict[str, str] = {
@@ -179,6 +180,21 @@ def enrich_config_diff(
                 new_raw=new_raw,
                 old_decoded=old_decoded,
                 new_decoded=new_decoded,
+            )
+        elif reg is not None and reg.register_count > 1 and addr is not None:
+            word_idx = (addr - reg.address) + 1
+            item = EnrichedDiffEntry(
+                address_key=address_key,
+                fc=fc_num,
+                address=addr,
+                key=reg.key,
+                name=f"{reg.name} (word {word_idx}/{reg.register_count})",
+                unit=None,
+                verified=reg.verified,
+                old_raw=old_raw,
+                new_raw=new_raw,
+                old_decoded=old_raw,
+                new_decoded=new_raw,
             )
         else:
             fallback_name = (

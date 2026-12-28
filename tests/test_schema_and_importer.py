@@ -37,25 +37,35 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
 
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
-    assert len(verified) == 30
-    assert len(unverified) == 23
+    assert len(verified) == 56
+    assert len(unverified) == 119
 
-    # Frozen FW 2325 timestamp buffer (FC03 182..187) must be unverified and slow.
-    for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_hour", "rtc_minute", "rtc_weekday"):
+    # C101 controller RTC buffer (FC03 182..187) stays slow; hour/minute are A/B-verified.
+    for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_weekday"):
         rtc_reg = reg_map.by_key(rtc_key)
         assert rtc_reg is not None
         assert rtc_reg.verified is False
         assert rtc_reg.poll_tier == PollTier.SLOW
+    for rtc_key in ("rtc_hour", "rtc_minute"):
+        rtc_reg = reg_map.by_key(rtc_key)
+        assert rtc_reg is not None
+        assert rtc_reg.verified is True
+        assert rtc_reg.poll_tier == PollTier.SLOW
 
     # Promoted registers must be in fast tier; no active FW 2325 registers remain in medium.
-    for fast_key in ("outdoor_temp", "hot_water_temp", "drive_temp_candidate"):
+    for fast_key in (
+        "outdoor_temp",
+        "hot_water_temp",
+        "drive_temp_candidate",
+        "active_target_temp_candidate",
+    ):
         fast_reg = reg_map.by_key(fast_key)
         assert fast_reg is not None
         assert fast_reg.poll_tier == PollTier.FAST
     assert reg_map.registers_for_tier(PollTier.MEDIUM) == []
 
-    # Raw capture blocks: 2 fast, 3 slow.
-    assert len(reg_map.raw_blocks) == 5
+    # Raw capture blocks: 2 fast, 10 slow.
+    assert len(reg_map.raw_blocks) == 12
     assert [b.key for b in reg_map.raw_blocks_for_tier(PollTier.FAST)] == [
         "raw_fc02_io_0_14",
         "raw_fc02_status_178_186",
@@ -64,6 +74,13 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         "raw_fc03_config_0_50",
         "raw_fc03_fw_325_329",
         "raw_fc01_coils_0_59",
+        "raw_fc01_antileg_109",
+        "raw_fc03_rtc_182_187",
+        "raw_fc03_schedules_218_261",
+        "raw_fc03_eco_curves_276_296",
+        "raw_fc03_eco_tail_336_338",
+        "raw_fc03_timer2_432_459",
+        "raw_fc03_antileg_471_476",
     ]
 
     # Ensure key verified telemetry and metadata entries exist with expected scales.
@@ -95,13 +112,59 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         assert mirror_reg.data_type == DataType.BOOL
         assert mirror_reg.name.strip() != ""
 
+    # Ensure Phase 4a config coils, setpoints, schedules, curves, and AntiLeg map cleanly.
+    for verified_cfg_key, expected_fc, expected_addr in (
+        ("chassis_crank_heater_enable", FunctionCode.COILS, 1),
+        ("auto_start_enable", FunctionCode.COILS, 2),
+        ("timezone_onoff_enable", FunctionCode.COILS, 38),
+        ("timezone_setpoint_enable", FunctionCode.COILS, 39),
+        ("unit_power_on", FunctionCode.COILS, 40),
+        ("pump_auto_enable", FunctionCode.COILS, 47),
+        ("amb_temp_switch_enable", FunctionCode.COILS, 52),
+        ("antilegionella_enable", FunctionCode.COILS, 109),
+        ("work_mode", FunctionCode.HOLDING_REGISTERS, 0),
+        ("heating_setpoint", FunctionCode.HOLDING_REGISTERS, 1),
+        ("pump_work_mode", FunctionCode.HOLDING_REGISTERS, 11),
+        ("timer1_tue_on_hour", FunctionCode.HOLDING_REGISTERS, 220),
+        ("tz1_cooling_temp", FunctionCode.HOLDING_REGISTERS, 246),
+        ("tz2_tank_temp", FunctionCode.HOLDING_REGISTERS, 253),
+        ("eco_heat_y1_temp", FunctionCode.HOLDING_REGISTERS, 291),
+        ("eco_hot_water_y4_temp", FunctionCode.HOLDING_REGISTERS, 338),
+        ("timer2_mon_on_hour", FunctionCode.HOLDING_REGISTERS, 432),
+        ("timer2_fri_on_hour", FunctionCode.HOLDING_REGISTERS, 440),
+        ("timer2_mon_off_hour", FunctionCode.HOLDING_REGISTERS, 446),
+        ("antilegionella_temp_setpoint", FunctionCode.HOLDING_REGISTERS, 471),
+    ):
+        cfg_reg = reg_map.by_key(verified_cfg_key)
+        assert cfg_reg is not None
+        assert cfg_reg.fc == expected_fc
+        assert cfg_reg.address == expected_addr
+        assert cfg_reg.poll_tier == PollTier.SLOW
+        assert cfg_reg.verified is True
+
+    antileg_temp = reg_map.by_key("antilegionella_temp_setpoint")
+    assert antileg_temp is not None
+    assert antileg_temp.data_type == DataType.FLOAT32
+    assert antileg_temp.register_count == 2
+
+    for matched_cfg_key, expected_addr in (
+        ("cooling_setpoint", 2),
+        ("hot_water_setpoint", 3),
+        ("fan_mode", 12),
+        ("eco_cool_y1_temp", 336),
+        ("eco_heat_y4_temp", 337),
+    ):
+        cfg_reg = reg_map.by_key(matched_cfg_key)
+        assert cfg_reg is not None
+        assert cfg_reg.fc == FunctionCode.HOLDING_REGISTERS
+        assert cfg_reg.address == expected_addr
+        assert cfg_reg.poll_tier == PollTier.SLOW
+        assert cfg_reg.verified is False
+
     # Ensure previously removed mismatched community seed keys remain absent.
     mismatched_keys = {
         "ac_constant_temp_diff",
         "wt_constant_temp_diff",
-        "hot_water_setpoint",
-        "cooling_setpoint",
-        "heating_setpoint",
         "wt_temp_calibration_f44",
         "inlet_temp_calibration_f45",
         "outlet_temp_calibration_f46",

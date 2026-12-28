@@ -10,6 +10,7 @@
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
 import { createSchematic } from "/static/schematic.js";
+import { renderSettings } from "/static/settings.js";
 import { initWidgetDetails, renderEfficiency, renderForecast, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
@@ -80,6 +81,7 @@ const state = {
   diagnosticsCache: null,
   snapshotsCache: null,
   relaysCache: null,
+  settingsCache: null,
   lastTelemetryTsMs: null,
   lastTailSyncWallMs: 0,
   lastLiveTs: null,
@@ -297,6 +299,7 @@ function renderLiveKpis(live) {
       "tech-eev-main",
       "tech-eev-evi",
       "tech-unit-status",
+      "tech-target-temp",
       "tech-power-breakdown",
     ].forEach((id) => {
       const el = $(id);
@@ -472,6 +475,10 @@ function renderLiveKpis(live) {
     cand.unit_status_candidate !== undefined && cand.unit_status_candidate !== null
       ? String(cand.unit_status_candidate)
       : "—";
+  const targetTempEl = $("tech-target-temp");
+  if (targetTempEl) {
+    targetTempEl.textContent = formatUnit(cand.active_target_temp_candidate, 1, "°C");
+  }
   $("tech-power-breakdown").textContent = t("drawer.powerBreakdownFmt", {
     comp: formatUnit(compW, 0, "W"),
     fan: formatUnit(pw.fan_w, 0, "W"),
@@ -951,6 +958,9 @@ function renderErrorsTable(errors, fmtTime) {
 
 function formatDecodedValue(val, unit) {
   if (val === null || val === undefined) return "∅";
+  if (typeof val === "boolean") {
+    return val ? t("actuators.on") : t("actuators.off");
+  }
   const formatted =
     typeof val === "number" ? formatAxisNumber(val, 3) : String(val);
   return unit ? `${formatted} ${unit}` : formatted;
@@ -1131,6 +1141,14 @@ async function fetchDiagnosticsTab() {
   }
 }
 
+async function fetchSettingsTab() {
+  const settings = await api.getSettings();
+  if (!settings) return;
+  state.settingsCache = settings;
+  renderSettings(settings, { tz: state.tz });
+  charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
+}
+
 /* ---------------- Cache-Only Re-Render (PL/EN Switch & Theme Change) ---------------- */
 
 function rerenderActiveTabFromCache() {
@@ -1170,6 +1188,9 @@ function rerenderActiveTabFromCache() {
     if (state.calibration) {
       renderCalibrationTable(state.calibration, fmtTime);
     }
+  } else if (state.activeTab === "settings" && state.settingsCache) {
+    renderSettings(state.settingsCache, { tz: state.tz });
+    charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
   }
 }
 
@@ -1199,6 +1220,7 @@ async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("fouling");
   api.abort("diagnostics");
   api.abort("snapshots");
+  api.abort("settings");
 
   try {
     if (state.activeTab === "overview") {
@@ -1209,6 +1231,8 @@ async function loadActiveTab({ resetZoom = false } = {}) {
       await fetchFoulingTab();
     } else if (state.activeTab === "diagnostics") {
       await fetchDiagnosticsTab();
+    } else if (state.activeTab === "settings") {
+      await fetchSettingsTab();
     }
     clearRequestBanner();
   } catch (err) {

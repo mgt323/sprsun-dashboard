@@ -2,10 +2,10 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `main`
-- **Current phase:** Phase 3.4 merged (`PR #7`); planning Phase 4a (Configuration Map, RO)
-- **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry on `2026-12-27`
-- **Last updated:** `2026-12-27`
+- **Active branch:** `phase-4a/config-map-ro`
+- **Current phase:** Phase 4a complete & live-verified (PR #9 open: Carel FW 2325 config map, expanded `config_snapshots`, `GET /api/v1/settings`, and read-only Settings UI tab with Eco curve plot)
+- **Operational status:** `timescaledb`, `poller` (`RestartCount: 0`), `weather` (`RestartCount: 0`), and `api` (`0.0.0.0:8080`) all healthy and serving live telemetry
+- **Last updated:** `2026-12-28`
 
 ## 2. Project Roadmap (Phases 0–5)
 
@@ -19,7 +19,7 @@
 | **Phase 3.2 — Polish Localization & Live `PL \| EN` Switcher** | Strictly frontend-only localization adding `api/static/i18n.js` (`pl` default persisted in `localStorage`, cached `Intl` decimal comma/dot, date & Polish plural formatters, HVAC glossary keeping `Defrost` untranslated), static `index.html` Polish initial markup + `data-i18n*` annotations, compact `PL \| EN` top-bar switcher, dynamic ECharts `legend.selected` keying, and cache-only re-rendering without API refetches. | **Done** *(Live-Verified)* | `src/sprsun_monitor/api/static/{i18n.js,index.html,styles.css,charts.js,app.js}`, `tests/test_api.py`. |
 | **Phase 3.3 — Open-Meteo Weather & Estimated COP / Carnot Analytics** | Isolated `weather` container (`sprsun weather`) polling Open-Meteo hourly (`icon_seamless`, `past_days=7`, `forecast_days=3`) into additive PostgreSQL table `weather_hourly` (`002_weather_hourly.sql`), side-effect-free frost-risk + hydraulic COP/eSCOP + flow-independent Carnot physics (`energy/cop.py`), and backward-compatible read-only API extensions (`/api/v1/weather`, `live.{cop,weather}`, `energy`, `energy/temperature-profile`, `metadata`). | **Done** *(Live-Verified)* | `docs/designs/phase3_3_weather_and_cop.md`, `src/sprsun_monitor/weather/`, `src/sprsun_monitor/energy/cop.py`, `src/sprsun_monitor/storage/migrations/002_weather_hourly.sql`, `tests/test_{cop_and_frost,weather_service}.py`. |
 | **Phase 3.4 — Dashboard UI Rework & Animated Circuit** | Graphite instrument console (dark default, persisted light theme), animated series glycol schematic (pump rotor and heat-flow arrows reverse during defrost; labels/icons replace sensor codes), localized COP/SCOP/Carnot and weather widgets, cached 48 h frost-risk forecast, token-based ECharts theming, separate loading/missing/stale/paused states, and offline/i18n asset checks (`tests/test_static_assets.py`). | **Done** *(merged / PR #7)* | `src/sprsun_monitor/api/static/{index.html,styles.css,app.js,charts.js,widgets.js,schematic.js,i18n.js}`, `tests/test_static_assets.py`. |
-| **Phase 4a — Configuration Map (RO)** | Read and map Carel setpoint/config registers (`FC01`/`FC03`: heating curve, differentials/hysteresis, pump mode, defrost, RTC, `Timezone`), complete `config_snapshots`, read-only Settings tab in the UI. *Role:* Zero risk; resolves the `Timezone` question and builds the parameter catalog for 4b and AI. | **Planned** | Expanded `config/registers.yaml`, full `config_snapshots`, read-only Settings UI tab. |
+| **Phase 4a — Configuration Map (RO)** | Read and map Carel setpoint/config registers (`FC01`/`FC03`: heating curve, differentials/hysteresis, pump mode, defrost, RTC, `Timezone`), complete `config_snapshots`, read-only Settings tab in the UI. *Role:* Zero risk; resolves the `Timezone` question and builds the parameter catalog for 4b and AI. | **Done** *(Live-Verified / PR #9)* | Expanded `config/registers.yaml`, `docs/registers_reference.md`, full 10-block `config_snapshots`, `GET /api/v1/settings`, read-only Settings UI tab. |
 | **Phase 4b — Write Gateway (Backend + CLI)** | Write authorization, command queue in `poller`, `allowlist` of verified registers, *read-after-write* verification, `control_audit_log`, power/COP calibration editing in DB, CLI command (`sprsun set`). *Role:* Rigorous verification of Modbus writes under controlled conditions before exposing control in the browser. | **Planned** | Write-gated gateway & queue, `control_audit_log` migration, `sprsun set` CLI, read-after-write checks. |
 | **Phase 4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, and change history. *Role:* Convenient control over LAN/Tailscale and a ready execution path for AI recommendations. | **Planned** | Control session UI, setpoint & calibration forms, confirmation modal, audit history view. |
 | **Phase 5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched telemetry, periodic reports, and concrete setpoint adjustment proposals with rationale, optionally approved through the 4c modal. *Role:* Pure analytics layer built on mature data and a finalized control contract. | **Planned** | `analytics/` package, periodic diagnostic reports, setpoint recommendations (optional 4c approval hook). |
@@ -49,9 +49,9 @@
     - Because the DHW upper coil sits directly upstream of the CO circuit, it receives the warmest supply water during daytime heating (explaining `B2 > B8 > B1` at steady state) and requires no 3-way valve (`D07`) switching.
     - If `hot_water_temp_c (B8) > outlet_temp_c (B2)` when the circulation pump restarts after the overnight shutdown (or during sunny daytime idle with solar input), heat flows **out of the DHW tank into the CO loop** (bleeding COP=1.0 electric heat or free solar heat into space heating and temporarily elevating `inlet_temp_c` / narrowing `B2 - B1`). The Phase 3 FastAPI + zero-build static ECharts dashboard and Phase 4 diagnostics track `B8 - B2` on morning startup (highlighting only when `pump_output_pct > 0`) to avoid misinterpreting that transient as reduced heat pump output.
 - **Control Strategy & Schedules:**
-  - `Heat`-only mode, controlled by **return temperature (`B1 / inlet_temp`)**, `Fan mode = EcoMode`, `Kp = 5.0`, `Stop temp diff = 2.5 °C`, `Temp diff = 5.0 °C` (evaluating `3.5–4.0 °C`).
-  - **4-point return curve:** `-9.9 °C → 30.6 °C`, `-2.5 °C → 29.8 °C`, `+2.6 °C → 28.8 °C`, `+9.6 °C → 26.8 °C`.
-  - **Seasonal `Timer OFF` window:** `20:00–05:00` local time during mild weather (`> 0 °C` overnight); shortened to `20:00–21:30` during freezes (`< -2..-3 °C`), where remaining DHW heater surplus bleeds into CO within `~30 min` after the `21:30` restart.
+  - `Heat`-only mode, controlled by **return temperature (`B1 / inlet_temp`)**, `Fan mode = EcoMode`, `Kp = 5.0 °C`, `Integral = 200 s`, `Stop temp diff = 2.5 °C`, `Temp diff = 4.0 °C` (panel `U03`, Dec 28).
+  - **4-point Eco Heat curve (`U12`):** `-9.6 °C → 32.1 °C`, `-2.5 °C → 31.3 °C`, `+2.7 °C → 30.6 °C`, `+9.6 °C → 29.9 °C`.
+  - **Weekly `TIMER1` (`C103`/`C103-1`, `Timezone onoff = Enable`):** ON `05:00–07:30` / OFF `19:00–19:40` (seasonal overnight shutdown shortened during freezes `< -2..-3 °C`, where remaining DHW heater surplus bleeds into CO within `~30 min` after restart).
 - **Maintenance & Diagnostic Watchpoint:**
   - **No mesh strainer or magnetic separator** is installed before the monoblock. Track long-term upward drift in `outlet_temp - inlet_temp` ($\Delta T$) at constant Speed 3 and comparable compressor power in Phases 3–4 as an early indicator of plate heat exchanger fouling.
 - **Isolated Backup Sources & Economics:**
@@ -59,8 +59,9 @@
   - Rooftop PV operates under legacy Polish **net-metering (`0.8` credit ratio)** — daytime heating optimization targets higher outdoor COP and avoiding the 20% grid credit loss rather than strict net-billing midday-only compression.
   - Potential future hardware upgrade: adding a single 3-way diverting valve on supply (reusing the already-wired `B8` tank NTC sensor) to enable `D07` and `Heat + Hot Water` mode.
 - **Verified Modbus & Modeling Caveats:**
-  - `FC03 182..187` stays frozen (not an advancing RTC); host UTC timestamps are authoritative.
-  - `FC04` is completely unused (all zeros).
+  - `FC03 182..187` is the Carel `C101` RTC buffer, but it refreshes on UI/clock events rather than ticking continuously over Modbus; host UTC timestamps remain authoritative.
+  - `FC04` is completely unused (all zeros), and `FC03 501..1000` is all zeros (verified Dec 28).
+  - Carel pGD1 numeric edits buffer on the display until `ENTER` is pressed; `FC03@471..472` (`U14 AntiLegionella Temp.Setp.`) uses IEEE-754 big-endian `float32` rather than `int16 × 0.1`. See `docs/registers_reference.md` for full register details and unconfirmed items.
   - `FC03@333..335` report BLDC inverter motor output (`motor_power_kw` in `0.1 kW` steps, `motor_voltage_v`, `motor_current_a` with ~0.2 A idle offset zeroed when `comp_act_speed_rps == 0` or `motor_voltage_v == 0`).
   - `chassis_heater_w` defaults to `0.0` until `D05` (`FC02@9`) is physically verified; `D08` (terminal pump) and `D09` (backup electric heater) remain unmapped in `raw_fc02_0_14_mask` / `raw_fc02_178_186_mask`.
 
@@ -73,6 +74,22 @@
 - [ ] Calibrate remaining `power_calibration` constants against physical clamp-meter / utility measurements when available.
 
 ## 5. Implementation Journal
+
+### 2026-12-28 — Phase 4a Complete: Slow Config Snapshots, `GET /api/v1/settings` & Read-Only Settings UI
+
+- **Completed:** Completed Phase 4a on `phase-4a/config-map-ro` in 4 atomic commits:
+  1. Expanded `raw_blocks` to 10 `slow` blocks (keeping legacy 3 keys intact, `max_gap=6` merging `325..329` + `336..338` into one wire read strictly sliced without `330..335` entering `config_snapshots`), moved `FC03@488` (`active_target_temp_candidate`) to `fast`, added volatile diff masking (`fc3:18`, `fc3:19`, `fc3:182..187`) + clean legacy 3-block→10-block `startup` baseline transition in `poller/snapshot.py`, and extended `MockFW2325Transport`.
+  2. Added single-checkout `ReadOnlyStorageRepository.fetch_latest_settings_snapshot()`, hardened `enrich_config_diff()` for 2-register `float32` (`FC03@471..472`), exposed `active_target_temp_candidate` on raw `/api/v1/telemetry`, and added read-only `GET /api/v1/settings` (`api/settings.py`) with 6 grouped sections, graceful legacy partial-snapshot fallback, `write_candidate=False` on all RTC registers (`FC03@182..187`), and `manual_hardware` boiler-room metadata.
+  3. Added 5th `Ustawienia` / `Settings` UI tab (`settings.js`, `charts.js#renderEcoCurve`, `i18n.js`, `styles.css`, `index.html`, `app.js`, `api.js`) matching Phase 3.4 graphite theming, live `PL | EN` switching with 0 extra refetches, `U12` Eco curve plot explicitly labeling the live point X-axis as `Czujnik pompy B3` / `Controller sensor B3`, and subtle `Zadana z krzywej [?]` readout inside the Overview `<details>` drawer.
+  4. Added `sprsun_test` integration test covering legacy 3-block and full 10-block `/api/v1/settings` over `default_transaction_read_only=on`.
+- **Verified / Live Observations:** Offline `sprsun validate`, `ruff check src tests`, `pytest -v` (92 passed, incl. AST zero-write guard, `GET`-only route guard, and `test_static_assets.py`), and `uv build --wheel` clean (`settings.js` and `api/settings.py` packaged). Scoped `docker compose build poller api` + `up -d --no-deps poller api` left `timescaledb` and `weather` untouched (`healthy`). Live `poller` captured a clean expanded `reason=startup` baseline (`diffs=0`, `latency_ms=2272`); `GET /health` returned `ok`; `GET /api/v1/settings` returned `has_snapshot=true`, `is_partial_legacy=false`, `missing_blocks=[]`, `fw=2325 00`, `antilegionella_temp_setpoint=65.0 °C`, `heat_curve_p1=-9.6 -> 32.1`, `active_target_temp_c=30.2`, and all 6 RTC `write_candidate=false`; `GET /api/v1/live` reported `active_target_temp_candidate=30.2`. **Ustawienia** UI tab visually verified in dark and light themes including the `U12` Eco curve live operating point marker tooltip (`Czujnik pompy B3`). Opened PR #9.
+- **Decisions / Caveats:** The new opt-in `@pytest.mark.integration` test was added and committed but not executed against `sprsun_test` during this session.
+
+### 2026-12-28 — Phase 4a Step 1: Carel FW 2325 Configuration Register Map & Reference
+
+- **Completed:** Mapped 122 slow-tier configuration coils and holding registers (`C101`–`C108`, `U00`–`U14`) into `config/registers.yaml` (now 175 entries: 56 verified, 119 unverified) and created `docs/registers_reference.md` documenting all confirmed, panel-matched, stride-inferred, and still-unconfirmed/unknown registers.
+- **Verified / Live Observations:** Baseline scans (`FC01 0..250`, `FC03 0..500`, `FC03 501..1000`) and three live `sprsun diff` A/B sessions (0 Modbus errors) confirmed Carel pGD1 numeric edits commit to Modbus only on `ENTER`, while `FC01` coils commit immediately. A/B-verified 8 `FC01` coils (`1, 2, 38, 39, 40, 47, 52, 109`), `FC03@0` (`work_mode`), `FC03@1` (`heating_setpoint`), `FC03@11` (`pump_work_mode`), `FC03@185..186` (`C101` RTC hour/min), `FC03@220` (`TIMER1`), `FC03@246..253` (`Timezone 1–2` Cooling/Heating/Tank temps, stride 4), `FC03@291`/`338` (Eco curve points), `FC03@432/440/446` (`TIMER2`, 28-reg layout matching `TIMER1`), and `FC03@471..472` (`U14` AntiLegionella setpoint as IEEE-754 big-endian `float32`). Offline `sprsun read --replay --tier slow` decoded all 133 slow-tier entries with 0 errors matching the panel snapshot.
+- **Decisions / Caveats:** Kept `verified: true` strictly for A/B-tested registers and `verified: false` for panel-value-matched / stride-inferred registers; left `raw_blocks` and fast-tier 5-request batching untouched for the upcoming Phase 4a `config_snapshots` and Settings UI steps. Open unknowns documented in `docs/registers_reference.md` (`FC03@11` label for `1` Interval vs Demand, other `FC03@0`/`12`/`217` enum values, `U06 Enable heater`, and `C105`–`C108` start times `H:M`).
 
 ### 2026-12-27 — Phase 3.4 merged, CI workflow & roadmap split (4a–4c, 5)
 

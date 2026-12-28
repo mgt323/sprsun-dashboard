@@ -176,9 +176,10 @@ class MockFW2325Transport:
         self.cycle = 0
         self.connected = False
 
-        # FC01 0..59
+        # FC01 0..59 and AntiLegionella enable coil 109
         self._coils: dict[int, bool] = {addr: False for addr in range(60)}
         self._coils[0] = True
+        self._coils[109] = False
 
         # FC02 0..14 and 178..186
         self._discrete_inputs: dict[int, bool] = {addr: False for addr in range(15)}
@@ -255,6 +256,69 @@ class MockFW2325Transport:
         self._holding[333] = 14  # motor_power_kw = 1.4 kW
         self._holding[334] = 136  # motor_voltage_v = 136 V
         self._holding[335] = 59  # motor_current_a = 5.9 A
+
+        # Extended Phase 4a slow config ranges (TIMER1 + Timezone 1-4, Eco curves, TIMER2, AntiLeg)
+        for addr in range(218, 262):
+            self._holding[addr] = 0
+        self._holding.update(
+            {
+                218: 6,
+                219: 0,  # TIMER1 Mon ON 06:00
+                220: 6,
+                221: 0,  # TIMER1 Tue ON 06:00
+                232: 19,
+                233: 30,  # TIMER1 Mon OFF 19:30
+                234: 19,
+                235: 30,  # TIMER1 Tue OFF 19:30
+            }
+        )
+        # Eco curves U11..U13 main block (276..296)
+        eco_main = {
+            276: 197,
+            277: 250,
+            278: 300,
+            279: 350,
+            280: _to_u16(-96),  # -9.6 C
+            281: _to_u16(-25),  # -2.5 C
+            282: 27,  # 2.7 C
+            283: 96,  # 9.6 C
+            284: 0,
+            285: 100,
+            286: 198,
+            287: 299,
+            288: 150,
+            289: 120,
+            290: 120,
+            291: 321,
+            292: 313,
+            293: 306,
+            294: 369,
+            295: 351,
+            296: 320,
+        }
+        self._holding.update(eco_main)
+        # Service gap 330..332 (merged wire read 325..338) and Eco upper tail 336..338
+        for addr in (330, 331, 332):
+            self._holding[addr] = 0
+        self._holding[336] = 405  # eco_cool_y1_temp = 40.5 C
+        self._holding[337] = 299  # eco_heat_y4_temp = 29.9 C
+        self._holding[338] = 406  # eco_hot_water_y4_temp = 40.6 C
+        # TIMER2 (432..459)
+        for addr in range(432, 460):
+            self._holding[addr] = 0
+        # AntiLegionella U14 (471..476): 65.0 C float32 BE = (17026, 0), MON 08:00-11:00
+        self._holding.update(
+            {
+                471: 17026,
+                472: 0,
+                473: 1,
+                474: 8,
+                475: 0,
+                476: 11,
+            }
+        )
+        # Active calculated target temperature candidate (FC03@488 = 30.2 C)
+        self._holding[488] = 302
 
     def connect(self) -> bool:
         self.connected = True

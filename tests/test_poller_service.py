@@ -274,3 +274,57 @@ def test_db_outage_buffers_cycles_with_backoff_and_preserves_snapshots(
     assert poller.pending_snapshots == 0
     assert len(sink.snapshots) == 1
     assert len(sink.telemetry) == 2
+
+
+def test_slow_snapshot_ignores_volatile_diffs_and_handles_legacy_expansion() -> None:
+    from sprsun_monitor.poller.snapshot import SlowSnapshotTracker
+    from sprsun_monitor.registers.loader import load_register_map
+    from sprsun_monitor.registers.schema import PollTier
+
+    reg_map = load_register_map(Path("config/registers.yaml"))
+    slow_defs = reg_map.raw_blocks_for_tier(PollTier.SLOW)
+    tracker = SlowSnapshotTracker(slow_defs)
+    t0 = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+
+    # Seed legacy 3-block snapshot (unmasked legacy fingerprint string).
+    legacy_blocks: dict[str, list[int] | list[bool]] = {
+        "raw_fc01_coils_0_59": [False] * 60,
+        "raw_fc03_config_0_50": [0] * 51,
+        "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+    }
+    legacy_blocks["raw_fc03_config_0_50"][1] = 285
+    legacy_blocks["raw_fc03_config_0_50"][18] = 500
+    legacy_blocks["raw_fc03_config_0_50"][19] = 10
+    tracker.seed(t0, "legacy-unmasked-fp", legacy_blocks)
+
+    # Expand to all 10 blocks with unchanged overlapping registers (only volatile 18/19 moved).
+    expanded: dict[str, list[int] | list[bool]] = {
+        b.key: ([False] * b.count if b.fc == FunctionCode.COILS else [0] * b.count)
+        for b in slow_defs
+    }
+    expanded["raw_fc03_config_0_50"][1] = 285
+    expanded["raw_fc03_config_0_50"][18] = 400
+    expanded["raw_fc03_config_0_50"][19] = 99
+    expanded["raw_fc03_fw_325_329"] = [1, 3, 2, 2325, 0]
+    expanded["raw_fc03_rtc_182_187"] = [26, 12, 28, 18, 56, 1]
+
+    d_expand = tracker.evaluate(t0 + timedelta(minutes=15), expanded)
+    assert d_expand.should_persist is True
+    assert d_expand.reason == "startup"
+    assert d_expand.diff == {}
+
+    # Volatile updates to fc3:18, fc3:19, and RTC 185..186 must NOT trigger a changed snapshot.
+    noisy = {k: list(v) for k, v in expanded.items()}
+    noisy["raw_fc03_config_0_50"][18] = 500
+    noisy["raw_fc03_config_0_50"][19] = 123
+    noisy["raw_fc03_rtc_182_187"] = [26, 12, 28, 20, 15, 1]
+    d_noisy = tracker.evaluate(t0 + timedelta(minutes=30), noisy)
+    assert d_noisy.should_persist is False
+
+    # Genuine user edit (fc3:1 heating_setpoint 285 -> 286) emits changed with NO volatile keys.
+    edited = {k: list(v) for k, v in noisy.items()}
+    edited["raw_fc03_config_0_50"][1] = 286
+    d_edit = tracker.evaluate(t0 + timedelta(minutes=45), edited)
+    assert d_edit.should_persist is True
+    assert d_edit.reason == "changed"
+    assert d_edit.diff == {"fc3:1": {"old": 285, "new": 286}}
