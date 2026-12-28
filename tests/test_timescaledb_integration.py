@@ -1059,3 +1059,108 @@ def test_phase3_3_weather_hourly_cop_carnot_and_api_end_to_end() -> None:
                     (day1_start, now_ref + timedelta(hours=3)),
                 )
                 conn.commit()
+
+
+def test_phase4a_settings_endpoint_legacy_and_full_snapshots() -> None:
+    dsn = _require_test_dsn()
+    t_legacy = datetime(2099, 12, 1, 10, 0, 0, tzinfo=UTC)
+    t_full = datetime(2099, 12, 1, 10, 15, 0, tzinfo=UTC)
+
+    legacy_coils = [False] * 60
+    legacy_coils[40] = True
+    legacy_hr = [0] * 51
+    legacy_hr[0] = 1
+    legacy_hr[1] = 285
+    legacy_hr[14] = (-150) & 0xFFFF
+
+    schedules = [0] * 44
+    schedules[0], schedules[1] = 6, 0
+    schedules[14], schedules[15] = 19, 30
+    schedules[28] = 10
+    eco_main = [0] * 21
+    eco_main[4] = (-96) & 0xFFFF
+    eco_main[15] = 321
+
+    legacy_snap = ConfigSnapshotRow(
+        ts=t_legacy,
+        fingerprint="p4a-legacy-fp",
+        reason="startup",
+        blocks={
+            "raw_fc01_coils_0_59": legacy_coils,
+            "raw_fc03_config_0_50": legacy_hr,
+            "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+        },
+        diff={},
+        poll_latency_ms=110.0,
+    )
+    full_snap = ConfigSnapshotRow(
+        ts=t_full,
+        fingerprint="p4a-full-fp",
+        reason="startup",
+        blocks={
+            "raw_fc01_coils_0_59": legacy_coils,
+            "raw_fc01_antileg_109": [True],
+            "raw_fc03_config_0_50": legacy_hr,
+            "raw_fc03_rtc_182_187": [26, 12, 28, 20, 45, 1],
+            "raw_fc03_schedules_218_261": schedules,
+            "raw_fc03_eco_curves_276_296": eco_main,
+            "raw_fc03_fw_325_329": [1, 3, 2, 2325, 0],
+            "raw_fc03_eco_tail_336_338": [405, 299, 406],
+            "raw_fc03_timer2_432_459": [0] * 28,
+            "raw_fc03_antileg_471_476": [17026, 26214, 1, 8, 0, 11],
+        },
+        diff={},
+        poll_latency_ms=145.0,
+    )
+    t_row = TelemetryFastRow(
+        ts=t_full,
+        inlet_temp_c=29.8,
+        outlet_temp_c=34.5,
+        outdoor_temp_c=1.2,
+        candidates={"active_target_temp_candidate": 30.2},
+        poll_latency_ms=95.0,
+    )
+
+    with StorageRepository(dsn) as write_repo:
+        write_repo.migrate()
+        db_cfg = DatabaseConfig(_env_file=None, url=dsn)  # type: ignore[call-arg]
+        api_cfg = ApiConfig(_env_file=None)  # type: ignore[call-arg]
+        web_app = create_app(api_cfg=api_cfg, db_cfg=db_cfg)
+        try:
+            # 1. Legacy 3-block snapshot -> is_partial_legacy=True, graceful None
+            write_repo.persist_batch([t_row], [], [legacy_snap])
+            with TestClient(web_app) as client:
+                leg_resp = client.get("/api/v1/settings")
+                assert leg_resp.status_code == 200
+                leg = leg_resp.json()
+                assert leg["has_snapshot"] is True
+                assert leg["is_partial_legacy"] is True
+                assert leg["groups"]["curves_setpoints"]["heat"][0]["x_c"] is None
+
+            # 2. Full 10-block snapshot -> is_partial_legacy=False, float32 65.2, RTC non-writable
+            write_repo.persist_batch([], [], [full_snap])
+            with TestClient(web_app) as client:
+                full_resp = client.get("/api/v1/settings")
+                assert full_resp.status_code == 200
+                full = full_resp.json()
+                assert full["has_snapshot"] is True
+                assert full["is_partial_legacy"] is False
+                assert full["missing_blocks"] == []
+                dh_by_key = {p["key"]: p for p in full["groups"]["defrost_heaters"]}
+                assert dh_by_key["antilegionella_temp_setpoint"]["value"] == 65.2
+                assert full["groups"]["curves_setpoints"]["heat"][0]["x_c"] == pytest.approx(-9.6)
+                live_pt = full["groups"]["curves_setpoints"]["live_operating_point"]
+                assert live_pt["active_target_temp_c"] == pytest.approx(30.2)
+                for rtc_param in full["groups"]["clock_schedule"]["rtc"]["params"]:
+                    assert rtc_param["write_candidate"] is False
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "DELETE FROM telemetry_fast WHERE ts >= %s AND ts <= %s",
+                    (t_legacy, t_full),
+                )
+                conn.execute(
+                    "DELETE FROM config_snapshots WHERE ts >= %s AND ts <= %s",
+                    (t_legacy, t_full),
+                )
+                conn.commit()
