@@ -43,3 +43,9 @@ def test_assets_make_no_external_requests() -> None:
 
     assert assets
     assert offenders == []
+
+
+def test_polish_preserves_defrost_glossary_term() -> None:
+    i18n_text = _asset("i18n.js")
+    assert "odszranian" not in i18n_text.lower()
+    assert '"Defrost"' in i18n_text
