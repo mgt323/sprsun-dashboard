@@ -1216,6 +1216,17 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["clock_schedule"]["timer1"][0]["on_time"] == "06:00"
     assert full["groups"]["clock_schedule"]["timer1"][0]["off_time"] == "19:30"
     assert full["groups"]["clock_schedule"]["timer1"][0]["is_active"] is True
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is (
+        False
+    )
+    assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["key"] == (
+        "timer1_tue_on_hour"
+    )
+    assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_candidate"] is True
+    assert (
+        full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_policy"]["enabled"]
+        is True
+    )
     assert full["groups"]["clock_schedule"]["timezones"][0]["cooling_temp"]["value"] == (
         pytest.approx(1.0)
     )

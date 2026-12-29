@@ -285,6 +285,10 @@ def _build_timer_schedule(
                 verification_status=on_h_item.verification_status,
                 on_hour_addr=on_h_item.address,
                 off_hour_addr=off_h_item.address,
+                on_hour_param=on_h_item,
+                on_min_param=on_m_item,
+                off_hour_param=off_h_item,
+                off_min_param=off_m_item,
             )
         )
     return schedule

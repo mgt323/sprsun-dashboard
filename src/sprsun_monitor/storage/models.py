@@ -215,6 +215,7 @@ class ControlQueueSummary(BaseModel):
     """Consolidated queue and poller liveness summary for `/api/v1/control/status` & `/preview`."""
 
     latest_fast_diag: PollDiagnosticRow | None = None
+    latest_slow_ok_diag: PollDiagnosticRow | None = None
     pending_count: int = 0
     writes_last_hour: int = 0
     dry_runs_last_hour: int = 0

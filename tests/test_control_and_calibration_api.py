@@ -444,3 +444,77 @@ def test_calibration_update_aware_datetime_cas_and_thermal_propagation(
         ).status_code
         == 404
     )
+
+
+def test_preview_staleness_keys_off_latest_ok_slow_poll(
+    control_mock_register_map: RegisterMap,
+) -> None:
+    client, ro, _rw = _make_ctrl_client(control_mock_register_map, control_enabled=True)
+    assert ro.snapshot is not None
+
+    # (a) Old config snapshot (> 8000 s) + fresh successful slow poll (300 s) -> NO >900 s warning
+    ro.snapshot = ro.snapshot.model_copy(update={"ts": NOW_UTC - timedelta(seconds=8500)})
+    ro.summary = ro.summary.model_copy(
+        update={
+            "latest_slow_ok_diag": PollDiagnosticRow(
+                ts=NOW_UTC - timedelta(seconds=300),
+                tier="slow",
+                ok=True,
+                poll_latency_ms=1200.0,
+                batches_count=10,
+            )
+        }
+    )
+    res_a = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "heating_setpoint", "value": 29.0, "dry_run": False},
+    )
+    assert res_a.status_code == 200
+    body_a = res_a.json()
+    assert body_a["slow_poll_age_s"] == pytest.approx(300.0)
+    assert body_a["snapshot_age_s"] == pytest.approx(8500.0)
+    assert not any("900 s" in w for w in body_a["warnings"])
+
+    # (b) Stale successful slow poll (1200 s) -> emits slow-poll staleness warning
+    ro.summary = ro.summary.model_copy(
+        update={
+            "latest_slow_ok_diag": PollDiagnosticRow(
+                ts=NOW_UTC - timedelta(seconds=1200),
+                tier="slow",
+                ok=True,
+                poll_latency_ms=1200.0,
+                batches_count=10,
+            )
+        }
+    )
+    res_b = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "heating_setpoint", "value": 29.0, "dry_run": False},
+    )
+    assert res_b.status_code == 200
+    body_b = res_b.json()
+    assert body_b["slow_poll_age_s"] == pytest.approx(1200.0)
+    assert any("slow config poll" in w.lower() and "1200 s" in w for w in body_b["warnings"])
+
+    # (c) No slow diag row -> falls back to snapshot_age_s > 900 s warning
+    ro.summary = ro.summary.model_copy(update={"latest_slow_ok_diag": None})
+    ro.snapshot = ro.snapshot.model_copy(update={"ts": NOW_UTC - timedelta(seconds=1200)})
+    res_c = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "heating_setpoint", "value": 29.0, "dry_run": False},
+    )
+    assert res_c.status_code == 200
+    body_c = res_c.json()
+    assert body_c["slow_poll_age_s"] is None
+    assert any("config snapshot" in w.lower() and "1200 s" in w for w in body_c["warnings"])
+
+    # (d) No slow diag row + fresh snapshot (30 s) -> NO staleness warning
+    ro.snapshot = ro.snapshot.model_copy(update={"ts": NOW_UTC - timedelta(seconds=30)})
+    res_d = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "heating_setpoint", "value": 29.0, "dry_run": False},
+    )
+    assert res_d.status_code == 200
+    body_d = res_d.json()
+    assert body_d["slow_poll_age_s"] is None
+    assert not any("900 s" in w for w in body_d["warnings"])

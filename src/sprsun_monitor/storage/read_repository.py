@@ -1438,6 +1438,7 @@ class ReadOnlyStorageRepository:
 
         def _op(conn: Any) -> ControlQueueSummary:
             latest_diag: PollDiagnosticRow | None = None
+            latest_slow_ok_diag: PollDiagnosticRow | None = None
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -1453,6 +1454,21 @@ class ReadOnlyStorageRepository:
                 d_row = cur.fetchone()
                 if d_row is not None:
                     latest_diag = _diagnostic_row_from_db(d_row)
+
+                cur.execute(
+                    """
+                    SELECT
+                        ts, tier, ok, poll_latency_ms, batches_count,
+                        recovered_retries, error_count, errors
+                    FROM poll_diagnostics
+                    WHERE tier = 'slow' AND ok = TRUE
+                    ORDER BY ts DESC
+                    LIMIT 1
+                    """
+                )
+                s_row = cur.fetchone()
+                if s_row is not None:
+                    latest_slow_ok_diag = _diagnostic_row_from_db(s_row)
 
             pending_count = 0
             writes_last_hour = 0
@@ -1503,6 +1519,7 @@ class ReadOnlyStorageRepository:
 
             return ControlQueueSummary(
                 latest_fast_diag=latest_diag,
+                latest_slow_ok_diag=latest_slow_ok_diag,
                 pending_count=pending_count,
                 writes_last_hour=writes_last_hour,
                 dry_runs_last_hour=dry_runs_last_hour,
