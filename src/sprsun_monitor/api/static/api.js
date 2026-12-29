@@ -1,7 +1,7 @@
 /**
- * Thin fetch() client for the read-only Sprsun Phase 3 API.
- * Uses per-slot AbortController cancellation so tab/preset changes
- * immediately abort superseded in-flight requests.
+ * Thin fetch() client for the Sprsun API (GET telemetry + Phase 4b/4c control & calibration).
+ * Uses per-slot AbortController cancellation so tab/preset changes immediately abort
+ * superseded in-flight requests, while `slot = null` allows independent batch/modal calls.
  */
 
 export class ApiError extends Error {
@@ -42,20 +42,36 @@ export class ApiClient {
   }
 
   /**
-   * Perform a GET request, cancelling any prior request in the same `slot`.
-   * Returns `null` when superseded by an abort.
+   * Perform an HTTP request.
+   * When `slot` is non-null, any prior request in the same `slot` is aborted.
+   * When `signal` is provided, aborting `signal` also cancels this request.
+   * Returns `null` when aborted.
    *
-   * @param {string} slot
+   * @param {string} method
+   * @param {string | null} slot
    * @param {string} path
-   * @param {Record<string, string | number | boolean | null | undefined>} [params]
+   * @param {{ params?: Record<string, any>, body?: any, signal?: AbortSignal | null }} [opts]
    */
-  async get(slot, path, params = {}) {
-    this.abort(slot);
-    const controller = new AbortController();
-    this._controllers.set(slot, controller);
+  async request(method, slot, path, { params = {}, body = undefined, signal = null } = {}) {
+    let slotController = null;
+    let effectiveSignal = signal || undefined;
+
+    if (slot) {
+      this.abort(slot);
+      slotController = new AbortController();
+      this._controllers.set(slot, slotController);
+      if (signal) {
+        if (signal.aborted) {
+          slotController.abort();
+        } else {
+          signal.addEventListener("abort", () => slotController?.abort(), { once: true });
+        }
+      }
+      effectiveSignal = slotController.signal;
+    }
 
     const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
+    for (const [k, v] of Object.entries(params || {})) {
       if (v !== null && v !== undefined && v !== "") {
         qs.set(k, String(v));
       }
@@ -63,11 +79,17 @@ export class ApiClient {
     const query = qs.toString();
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ""}`;
 
+    const headers = { Accept: "application/json" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+
     try {
       const resp = await fetch(url, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: effectiveSignal,
       });
       if (!resp.ok) {
         let detail = resp.statusText || `HTTP ${resp.status}`;
@@ -93,10 +115,22 @@ export class ApiClient {
       }
       throw new ApiError(0, err?.message || "Network error", url);
     } finally {
-      if (this._controllers.get(slot) === controller) {
+      if (slot && slotController && this._controllers.get(slot) === slotController) {
         this._controllers.delete(slot);
       }
     }
+  }
+
+  /**
+   * Perform a GET request, cancelling any prior request in the same `slot`.
+   * Returns `null` when superseded by an abort.
+   *
+   * @param {string} slot
+   * @param {string} path
+   * @param {Record<string, string | number | boolean | null | undefined>} [params]
+   */
+  get(slot, path, params = {}) {
+    return this.request("GET", slot, path, { params });
   }
 
   getHealth() {
@@ -149,5 +183,47 @@ export class ApiClient {
 
   getSettings() {
     return this.get("settings", "/api/v1/settings");
+  }
+
+  // Phase 4b/4c control & calibration endpoints
+  getControlStatus() {
+    return this.get("control-status", "/api/v1/control/status");
+  }
+
+  previewControl(payload, { signal = null } = {}) {
+    return this.request("POST", null, "/api/v1/control/preview", { body: payload, signal });
+  }
+
+  enqueueControlCommand(payload, { signal = null } = {}) {
+    return this.request("POST", null, "/api/v1/control/commands", { body: payload, signal });
+  }
+
+  getControlCommands(params = {}) {
+    return this.get("control-commands", "/api/v1/control/commands", params);
+  }
+
+  getControlCommand(commandId, { slot = null, signal = null } = {}) {
+    return this.request(
+      "GET",
+      slot,
+      `/api/v1/control/commands/${encodeURIComponent(commandId)}`,
+      { signal }
+    );
+  }
+
+  cancelControlCommand(commandId) {
+    return this.request(
+      "POST",
+      null,
+      `/api/v1/control/commands/${encodeURIComponent(commandId)}/cancel`
+    );
+  }
+
+  getControlAudit(params = {}) {
+    return this.get("control-audit", "/api/v1/control/audit", params);
+  }
+
+  updateCalibration(payload) {
+    return this.request("PUT", null, "/api/v1/calibration", { body: payload });
   }
 }

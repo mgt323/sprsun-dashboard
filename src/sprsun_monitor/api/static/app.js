@@ -10,7 +10,7 @@
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
 import { createSchematic } from "/static/schematic.js";
-import { renderSettings } from "/static/settings.js";
+import { createSettingsController } from "/static/settings.js";
 import { initWidgetDetails, renderEfficiency, renderForecast, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
@@ -49,6 +49,7 @@ const KNOWN_OPERATING_STATES = new Set(["heating", "defrost", "standby", "shutdo
 
 const api = new ApiClient();
 const charts = new DashboardCharts();
+let settingsCtrl = null;
 
 const state = {
   metadata: null,
@@ -1142,11 +1143,33 @@ async function fetchDiagnosticsTab() {
 }
 
 async function fetchSettingsTab() {
-  const settings = await api.getSettings();
-  if (!settings) return;
-  state.settingsCache = settings;
-  renderSettings(settings, { tz: state.tz });
-  charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
+  const [settingsRes, statusRes, cmdsRes, auditRes] = await Promise.allSettled([
+    api.getSettings(),
+    api.getControlStatus(),
+    api.getControlCommands({ limit: 20 }),
+    api.getControlAudit({ limit: 30 }),
+  ]);
+
+  const settings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
+  const status = statusRes.status === "fulfilled" ? statusRes.value : null;
+  const cmds = cmdsRes.status === "fulfilled" ? cmdsRes.value?.items || [] : null;
+  const auditItems = auditRes.status === "fulfilled" ? auditRes.value?.items || [] : null;
+
+  if (settings && !settingsCtrl?.isEditMode()) {
+    state.settingsCache = settings;
+    charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
+  }
+  settingsCtrl?.setData({
+    settings,
+    status,
+    statusFailed: statusRes.status === "rejected",
+    commandList: cmds,
+    auditList: auditItems,
+  });
+
+  if (settingsRes.status === "rejected" && settingsRes.reason instanceof ApiError) {
+    throw settingsRes.reason;
+  }
 }
 
 /* ---------------- Cache-Only Re-Render (PL/EN Switch & Theme Change) ---------------- */
@@ -1188,9 +1211,11 @@ function rerenderActiveTabFromCache() {
     if (state.calibration) {
       renderCalibrationTable(state.calibration, fmtTime);
     }
-  } else if (state.activeTab === "settings" && state.settingsCache) {
-    renderSettings(state.settingsCache, { tz: state.tz });
-    charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
+  } else if (state.activeTab === "settings") {
+    settingsCtrl?.rerenderFromCache();
+    if (state.settingsCache) {
+      charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
+    }
   }
 }
 
@@ -1221,6 +1246,9 @@ async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("diagnostics");
   api.abort("snapshots");
   api.abort("settings");
+  api.abort("control-status");
+  api.abort("control-commands");
+  api.abort("control-audit");
 
   try {
     if (state.activeTab === "overview") {
@@ -1246,6 +1274,9 @@ async function loadActiveTab({ resetZoom = false } = {}) {
 }
 
 function setActiveTab(tab) {
+  if (state.activeTab === "settings" && tab !== "settings") {
+    settingsCtrl?.onTabLeave();
+  }
   state.activeTab = tab;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -1484,6 +1515,14 @@ function bindEvents() {
 
 async function bootstrap() {
   initWidgetDetails();
+  settingsCtrl = createSettingsController({
+    api,
+    charts,
+    getTz: () => state.tz,
+    onSettingsRefreshed: (s) => {
+      state.settingsCache = s;
+    },
+  });
   setLanguage(getLang(), { rerender: false });
   bindEvents();
 
