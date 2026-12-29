@@ -42,7 +42,9 @@ uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
 
 - **Dashboard:** Open `http://<host>:8080` on your LAN (or over Tailscale; do **not** expose port
   `8080` to the public internet).
-- **Scoped dashboard redeploy** (leaves `poller`, `timescaledb`, and `weather` untouched):
+- **Scoped dashboard redeploy** (leaves `poller`, `timescaledb`, and `weather` untouched; if you
+  change `SPRSUN_CONTROL_ENABLED` in `.env`, also recreate `poller` with
+  `docker compose up -d --no-deps --force-recreate poller`):
   ```powershell
   docker compose build api; if ($?) { docker compose up -d --no-deps api }
   ```
@@ -137,5 +139,5 @@ uv run pytest -m integration -v
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
 | **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
-| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Offline-verified (ready for scoped `api` deploy) |
+| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Live-verified (PR open) |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
