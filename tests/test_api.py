@@ -810,7 +810,11 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert index_res.headers.get("cache-control") == "no-cache"
     assert '<html lang="pl">' in index_res.text
     assert "/static/i18n.js" in index_res.text
+    assert "/static/modal.js" in index_res.text
+    assert "/static/calibration.js" in index_res.text
     assert "/static/settings.js" in index_res.text
+    assert 'id="control-modal"' in index_res.text
+    assert 'id="calibration-modal"' in index_res.text
     assert 'data-tab="settings"' in index_res.text
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
@@ -823,10 +827,21 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert app_js.status_code == 200
     assert app_js.headers.get("cache-control") == "no-cache"
 
+    modal_js = client.get("/static/modal.js")
+    assert modal_js.status_code == 200
+    assert modal_js.headers.get("cache-control") == "no-cache"
+    assert "bindModal" in modal_js.text
+
+    calibration_js = client.get("/static/calibration.js")
+    assert calibration_js.status_code == 200
+    assert calibration_js.headers.get("cache-control") == "no-cache"
+    assert "createCalibrationController" in calibration_js.text
+
     settings_js = client.get("/static/settings.js")
     assert settings_js.status_code == 200
     assert settings_js.headers.get("cache-control") == "no-cache"
     assert "renderSettings" in settings_js.text
+    assert "createSettingsController" in settings_js.text
 
     i18n_js = client.get("/static/i18n.js")
     assert i18n_js.status_code == 200
@@ -1216,6 +1231,17 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["clock_schedule"]["timer1"][0]["on_time"] == "06:00"
     assert full["groups"]["clock_schedule"]["timer1"][0]["off_time"] == "19:30"
     assert full["groups"]["clock_schedule"]["timer1"][0]["is_active"] is True
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is (
+        False
+    )
+    assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["key"] == (
+        "timer1_tue_on_hour"
+    )
+    assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_candidate"] is True
+    assert (
+        full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_policy"]["enabled"]
+        is True
+    )
     assert full["groups"]["clock_schedule"]["timezones"][0]["cooling_temp"]["value"] == (
         pytest.approx(1.0)
     )

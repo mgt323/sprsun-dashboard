@@ -193,6 +193,12 @@ def preview_control_command(
 
     summary = repo.get_control_queue_summary(now_utc)
     poller_alive, _fast_age = _poller_liveness(summary, now_utc, api_cfg)
+    slow_diag = summary.latest_slow_ok_diag
+    slow_poll_age_s: float | None = (
+        max(0.0, round((now_utc - slow_diag.ts).total_seconds(), 2))
+        if slow_diag is not None
+        else None
+    )
     has_active = (
         reg.key in summary.active_dry_run_registers
         if body.dry_run
@@ -211,7 +217,12 @@ def preview_control_command(
         )
     if reg.write_policy and reg.write_policy.side_effect_note:
         warnings.append(reg.write_policy.side_effect_note)
-    if snapshot_age_s > 900.0:
+    if slow_poll_age_s is not None:
+        if slow_poll_age_s > 900.0:
+            warnings.append(
+                f"Latest successful slow config poll is {slow_poll_age_s:.0f} s old (> 900 s)."
+            )
+    elif snapshot_age_s > 900.0:
         warnings.append(f"Config snapshot is {snapshot_age_s:.0f} s old (> 900 s).")
     if not poller_alive:
         warnings.append("Poller fast telemetry is stale or unhealthy.")
@@ -251,6 +262,7 @@ def preview_control_command(
         expected_current_raw=current_raw,
         snapshot_ts=snap.ts,
         snapshot_age_s=snapshot_age_s,
+        slow_poll_age_s=slow_poll_age_s,
         warnings=warnings,
     )
 

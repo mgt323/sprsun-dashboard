@@ -11,6 +11,8 @@
   </script>
   <title>Monitor pompy ciepła Sprsun</title>
   <link rel="modulepreload" href="/static/i18n.js">
+  <link rel="modulepreload" href="/static/modal.js">
+  <link rel="modulepreload" href="/static/calibration.js">
   <link rel="modulepreload" href="/static/settings.js">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -581,9 +583,10 @@
       <div class="panel-card settings-header-card">
         <div class="settings-status-bar">
           <div class="settings-status-meta">
-            <span class="pill pill-muted settings-lock-pill">
-              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-              <span data-i18n="settings.readonlyBadge">Tylko do odczytu</span>
+            <span class="pill pill-muted settings-lock-pill" id="settings-mode-pill">
+              <svg class="icon" id="settings-icon-lock" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+              <svg class="icon" id="settings-icon-edit" aria-hidden="true" viewBox="0 0 24 24" hidden><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              <span id="settings-mode-text" data-i18n="settings.readonlyBadge">Tylko do odczytu</span>
             </span>
             <span class="badge" id="settings-fw-badge">FW —</span>
             <span class="badge" id="settings-reason-badge" hidden>—</span>
@@ -591,6 +594,7 @@
           </div>
           <div class="settings-actions" id="settings-actions"></div>
         </div>
+        <div class="control-status-strip" id="settings-control-strip" aria-live="polite"></div>
         <p class="settings-legacy-notice" id="settings-legacy-notice" hidden></p>
       </div>
 
@@ -809,8 +813,96 @@
           </table>
         </div>
       </div>
+
+      <div class="panel-card" id="settings-calibration-card">
+        <div class="panel-header">
+          <div>
+            <h2 data-i18n="cal.editorTitle">Kalibracja mocy i stałych COP (baza danych)</h2>
+            <p class="panel-note" id="cal-editor-meta" data-i18n="cal.editorNote">Niezależna od blokady Modbus · zmiany stosują się natychmiast do obliczeń historycznych i bieżących</p>
+          </div>
+          <div class="settings-actions" id="cal-actions"></div>
+        </div>
+        <div id="settings-cal-body"></div>
+      </div>
+
+      <details class="panel-card settings-audit-card" id="settings-audit-drawer">
+        <summary class="audit-drawer-summary">
+          <svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          <span data-i18n="audit.title">Kolejka poleceń i rejestr audytu</span>
+          <span class="badge" id="audit-summary-badge">0</span>
+        </summary>
+        <div class="audit-drawer-body">
+          <div class="audit-toolbar">
+            <div class="control-group control-group-sm" role="group" id="audit-tab-group" data-i18n-aria-label="audit.tabsAria" aria-label="Widok kolejki i audytu">
+              <button type="button" class="btn-seg is-active" data-audit-tab="commands" data-i18n="audit.tabCommands">Polecenia</button>
+              <button type="button" class="btn-seg" data-audit-tab="audit" data-i18n="audit.tabAudit">Audyt</button>
+            </div>
+            <button type="button" class="btn-outline btn-sm" id="btn-audit-refresh" data-i18n="controls.refresh">Odśwież</button>
+          </div>
+          <div class="table-wrap" id="audit-commands-wrap">
+            <table class="data-table settings-table audit-table" id="table-control-commands">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th data-i18n="audit.colTime">Czas</th>
+                  <th data-i18n="audit.colParam">Parametr</th>
+                  <th data-i18n="audit.colChange">Zmiana</th>
+                  <th data-i18n="audit.colMode">Tryb</th>
+                  <th data-i18n="audit.colStatus">Status</th>
+                  <th data-i18n="audit.colActions">Akcje</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="table-wrap" id="audit-events-wrap" hidden>
+            <table class="data-table settings-table audit-table" id="table-control-audit">
+              <thead>
+                <tr>
+                  <th data-i18n="audit.colTime">Czas</th>
+                  <th>Cmd</th>
+                  <th data-i18n="audit.colEvent">Zdarzenie</th>
+                  <th data-i18n="audit.colParam">Parametr</th>
+                  <th data-i18n="audit.colMode">Tryb</th>
+                  <th data-i18n="audit.colRawTriple">Surowe (przed → cel → po)</th>
+                  <th data-i18n="audit.colDetails">Źródło / Szczegóły</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
     </section>
   </main>
+
+  <dialog class="app-modal" id="control-modal" aria-labelledby="ctrl-modal-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="ctrl-modal-title" data-i18n="ctrl.modalTitle">Podgląd i potwierdzenie zmian Modbus</h2>
+          <p class="panel-note" id="ctrl-modal-subtitle"></p>
+        </div>
+        <button type="button" class="btn-outline btn-icon" data-modal-close data-i18n-aria-label="ctrl.close" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body" id="ctrl-modal-body"></div>
+      <div class="modal-footer" id="ctrl-modal-footer"></div>
+    </div>
+  </dialog>
+
+  <dialog class="app-modal" id="calibration-modal" aria-labelledby="cal-modal-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="cal-modal-title" data-i18n="cal.modalTitle">Potwierdzenie zmian kalibracji</h2>
+          <p class="panel-note" id="cal-modal-subtitle"></p>
+        </div>
+        <button type="button" class="btn-outline btn-icon" data-modal-close data-i18n-aria-label="ctrl.close" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body" id="cal-modal-body"></div>
+      <div class="modal-footer" id="cal-modal-footer"></div>
+    </div>
+  </dialog>
 
   <script src="/static/vendor/echarts.min.js?v=5.6.0"></script>
   <script type="module" src="/static/app.js"></script>

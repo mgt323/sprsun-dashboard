@@ -440,6 +440,10 @@ class TimerDaySchedule(BaseModel):
     verification_status: VerificationStatus
     on_hour_addr: int
     off_hour_addr: int
+    on_hour_param: SettingParamItem | None = None
+    on_min_param: SettingParamItem | None = None
+    off_hour_param: SettingParamItem | None = None
+    off_min_param: SettingParamItem | None = None
 
 
 class TimezoneSetpointItem(BaseModel):
@@ -571,6 +575,7 @@ class ControlPreviewResponse(BaseModel):
     expected_current_raw: bool | int
     snapshot_ts: datetime
     snapshot_age_s: float
+    slow_poll_age_s: float | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

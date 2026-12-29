@@ -10,7 +10,8 @@
 import { ApiClient, ApiError } from "/static/api.js";
 import { DashboardCharts } from "/static/charts.js";
 import { createSchematic } from "/static/schematic.js";
-import { renderSettings } from "/static/settings.js";
+import { createCalibrationController } from "/static/calibration.js";
+import { createSettingsController } from "/static/settings.js";
 import { initWidgetDetails, renderEfficiency, renderForecast, renderWeather } from "/static/widgets.js";
 import {
   PLURALS,
@@ -49,6 +50,8 @@ const KNOWN_OPERATING_STATES = new Set(["heating", "defrost", "standby", "shutdo
 
 const api = new ApiClient();
 const charts = new DashboardCharts();
+let settingsCtrl = null;
+let calibrationCtrl = null;
 
 const state = {
   metadata: null,
@@ -1043,6 +1046,12 @@ function renderCalibrationTable(cal, fmtTime) {
     [t("cal.pumpMinVar"), `${formatNumber(cal.pump_min_w, 1)} / ${formatNumber(cal.pump_var_w, 1)} W`, t("cal.standbyW"), formatUnit(cal.standby_w, 1, "W")],
     [t("cal.chassisW"), formatUnit(cal.chassis_heater_w, 1, "W"), t("cal.crankW"), formatUnit(cal.crank_heater_w, 1, "W")],
     [t("cal.backupW"), formatUnit(cal.backup_heater_w, 1, "W"), t("cal.profileName"), cal.name],
+    [
+      t("cal.field.estimated_flow_lpm"),
+      formatUnit(cal.estimated_flow_lpm, 1, "L/min"),
+      t("cal.field.glycol_heat_cap_wh_per_l_k"),
+      formatUnit(cal.glycol_heat_cap_wh_per_l_k, 2, "Wh/(L·K)"),
+    ],
   ];
   for (const [k1, v1, k2, v2] of pairs) {
     const tr = document.createElement("tr");
@@ -1142,11 +1151,72 @@ async function fetchDiagnosticsTab() {
 }
 
 async function fetchSettingsTab() {
-  const settings = await api.getSettings();
-  if (!settings) return;
-  state.settingsCache = settings;
-  renderSettings(settings, { tz: state.tz });
-  charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
+  const [settingsRes, statusRes, cmdsRes, auditRes, calRes] = await Promise.allSettled([
+    api.getSettings(),
+    api.getControlStatus(),
+    api.getControlCommands({ limit: 20 }),
+    api.getControlAudit({ limit: 30 }),
+    api.getCalibration(),
+  ]);
+
+  const settings = settingsRes.status === "fulfilled" ? settingsRes.value : null;
+  const status = statusRes.status === "fulfilled" ? statusRes.value : null;
+  const cmds = cmdsRes.status === "fulfilled" ? cmdsRes.value?.items || [] : null;
+  const auditItems = auditRes.status === "fulfilled" ? auditRes.value?.items || [] : null;
+  const cal = calRes.status === "fulfilled" && calRes.value ? calRes.value : state.calibration;
+
+  if (settings && !settingsCtrl?.isEditMode()) {
+    state.settingsCache = settings;
+    charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
+  }
+  settingsCtrl?.setData({
+    settings,
+    status,
+    statusFailed: statusRes.status === "rejected",
+    commandList: cmds,
+    auditList: auditItems,
+  });
+  if (cal) {
+    if (!calibrationCtrl?.isEditMode()) {
+      state.calibration = cal;
+    }
+    calibrationCtrl?.setData(cal);
+  }
+
+  if (settingsRes.status === "rejected" && settingsRes.reason instanceof ApiError) {
+    throw settingsRes.reason;
+  }
+}
+
+async function handleCalibrationSaved(updated) {
+  state.calibration = updated;
+  // Invalidate derived caches so updated COP/power constants propagate immediately
+  state.energyCache = null;
+  state.energyProfileCache = null;
+  state.foulingCache = null;
+  state.telemetryCache = null;
+  state.lastTelemetryTsMs = null;
+
+  const fmtTime = createLocaleTimeFormatter(state.tz);
+  renderCalibrationTable(updated, fmtTime);
+
+  const [metaRes, settingsRes] = await Promise.allSettled([
+    api.getMetadata(),
+    api.getSettings(),
+  ]);
+  if (metaRes.status === "fulfilled" && metaRes.value) {
+    state.metadata = metaRes.value;
+    renderDeviceSubtitle();
+    renderCopWidget();
+  }
+  if (settingsRes.status === "fulfilled" && settingsRes.value) {
+    if (!settingsCtrl?.isEditMode()) {
+      state.settingsCache = settingsRes.value;
+    }
+    settingsCtrl?.setSettings(settingsRes.value);
+  }
+  await refreshLive();
+  fetchTodayEnergy();
 }
 
 /* ---------------- Cache-Only Re-Render (PL/EN Switch & Theme Change) ---------------- */
@@ -1188,9 +1258,12 @@ function rerenderActiveTabFromCache() {
     if (state.calibration) {
       renderCalibrationTable(state.calibration, fmtTime);
     }
-  } else if (state.activeTab === "settings" && state.settingsCache) {
-    renderSettings(state.settingsCache, { tz: state.tz });
-    charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
+  } else if (state.activeTab === "settings") {
+    settingsCtrl?.rerenderFromCache();
+    calibrationCtrl?.rerenderFromCache();
+    if (state.settingsCache) {
+      charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
+    }
   }
 }
 
@@ -1221,6 +1294,9 @@ async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("diagnostics");
   api.abort("snapshots");
   api.abort("settings");
+  api.abort("control-status");
+  api.abort("control-commands");
+  api.abort("control-audit");
 
   try {
     if (state.activeTab === "overview") {
@@ -1246,6 +1322,9 @@ async function loadActiveTab({ resetZoom = false } = {}) {
 }
 
 function setActiveTab(tab) {
+  if (state.activeTab === "settings" && tab !== "settings") {
+    settingsCtrl?.onTabLeave();
+  }
   state.activeTab = tab;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -1484,6 +1563,19 @@ function bindEvents() {
 
 async function bootstrap() {
   initWidgetDetails();
+  settingsCtrl = createSettingsController({
+    api,
+    charts,
+    getTz: () => state.tz,
+    onSettingsRefreshed: (s) => {
+      state.settingsCache = s;
+    },
+  });
+  calibrationCtrl = createCalibrationController({
+    api,
+    getTz: () => state.tz,
+    onCalibrationSaved: handleCalibrationSaved,
+  });
   setLanguage(getLang(), { rerender: false });
   bindEvents();
 
