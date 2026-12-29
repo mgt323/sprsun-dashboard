@@ -2544,6 +2544,34 @@ summary:focus-visible {
   color: var(--text-muted);
 }
 
+/* Calibration Editor Grid */
+.cal-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cal-notes-row {
+  margin-top: 12px;
+}
+
+.cal-notes-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cal-notes-controls .ctrl-text {
+  flex: 1 1 240px;
+}
+
+@media (max-width: 1023px) {
+  .cal-groups-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 720px) {
   .settings-actions {
     flex-wrap: wrap;

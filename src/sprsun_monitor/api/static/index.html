@@ -12,6 +12,7 @@
   <title>Monitor pompy ciepła Sprsun</title>
   <link rel="modulepreload" href="/static/i18n.js">
   <link rel="modulepreload" href="/static/modal.js">
+  <link rel="modulepreload" href="/static/calibration.js">
   <link rel="modulepreload" href="/static/settings.js">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -813,6 +814,17 @@
         </div>
       </div>
 
+      <div class="panel-card" id="settings-calibration-card">
+        <div class="panel-header">
+          <div>
+            <h2 data-i18n="cal.editorTitle">Kalibracja mocy i stałych COP (baza danych)</h2>
+            <p class="panel-note" id="cal-editor-meta" data-i18n="cal.editorNote">Niezależna od blokady Modbus · zmiany stosują się natychmiast do obliczeń historycznych i bieżących</p>
+          </div>
+          <div class="settings-actions" id="cal-actions"></div>
+        </div>
+        <div id="settings-cal-body"></div>
+      </div>
+
       <details class="panel-card settings-audit-card" id="settings-audit-drawer">
         <summary class="audit-drawer-summary">
           <svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
@@ -875,6 +887,20 @@
       </div>
       <div class="modal-body" id="ctrl-modal-body"></div>
       <div class="modal-footer" id="ctrl-modal-footer"></div>
+    </div>
+  </dialog>
+
+  <dialog class="app-modal" id="calibration-modal" aria-labelledby="cal-modal-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="cal-modal-title" data-i18n="cal.modalTitle">Potwierdzenie zmian kalibracji</h2>
+          <p class="panel-note" id="cal-modal-subtitle"></p>
+        </div>
+        <button type="button" class="btn-outline btn-icon" data-modal-close data-i18n-aria-label="ctrl.close" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body" id="cal-modal-body"></div>
+      <div class="modal-footer" id="cal-modal-footer"></div>
     </div>
   </dialog>
 
