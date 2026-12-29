@@ -1,20 +1,24 @@
-# Sprsun Select CGK-025V3L — Read-Only Monitor & Dashboard
+# Sprsun Select CGK-025V3L — Monitor, Analytics & Gated Control Dashboard
 
-Strictly **read-only** Python 3.13 (`pymodbus`) monitoring pipeline and local web dashboard for a
-**Sprsun Select CGK-025V3L** (3-phase, R32, Carel FW 2325) accessed via an **Elfin-EW11/EW11A**
-RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
+Python 3.13 (`pymodbus`) monitoring pipeline, local web dashboard, and gated control/calibration
+stack for a **Sprsun Select CGK-025V3L** (3-phase, R32, Carel FW 2325) accessed via an
+**Elfin-EW11/EW11A** RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
 
 See [docs/STATUS.md](docs/STATUS.md) for full engineering history, physical hydraulic topology,
 Modbus register caveats, and open items, and [docs/registers_reference.md](docs/registers_reference.md)
 for the complete Carel FW 2325 register map (`FC01`/`FC02`/`FC03`) and unconfirmed items.
 
-## Safety Guarantee (Zero Writes)
+## Safety Guarantee (Quarantined Write Gate)
 
-- `ReadOnlyModbusClient` exposes only `FC01`–`FC04` read methods.
-- `tests/test_readonly_guard.py` enforces the absence of any `write_*`, `mask_write_*`, or
-  `readwrite_*` symbols under `src/` via AST inspection.
-- The FastAPI service exposes `GET`-only routes (checked by `tests/test_api.py`) over a PostgreSQL
-  pool with `default_transaction_read_only = on`.
+- `ReadOnlyModbusClient` exposes strictly `FC01`–`FC04` read methods.
+- Single-register `write_coil` / `write_register` (`FC05`/`FC06`) are quarantined solely inside
+  `src/sprsun_monitor/modbus/write_gate.py` (`ControlledModbusClient`, gated by default-off
+  `SPRSUN_CONTROL_ENABLED=false`).
+- `tests/test_readonly_guard.py` enforces the AST write-symbol & import-isolation guards across `src/`.
+- The FastAPI service keeps its `default_transaction_read_only = on` pool for every `GET` endpoint
+  and `POST /api/v1/control/preview`, uses a separate narrow RW pool only for enqueuing/cancelling
+  queued commands and calibration updates, and enforces the exact 4-route non-`GET` OpenAPI allowlist
+  in `tests/test_api.py`.
 
 ## Quickstart (Docker Compose)
 
@@ -72,15 +76,21 @@ stack, inline SVGs, no external requests) with Polish default and live `PL | EN`
   (excludes defrost and 3-min post-defrost soak).
 - **Diagnostics:** EW11/poller latency & retry stats, relay timelines, error log, slow-tier config
   snapshot diffs, and read-only active `power_calibration` view.
-- **Settings (`Ustawienia`):** Read-only Carel configuration snapshot (`GET /api/v1/settings`)
-  grouped into 6 sections with verification badges, interactive `U12` Eco heating curve with live
-  `B3` operating point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, and
-  manual boiler-room hardware notes.
+- **Settings (`Ustawienia`):** Carel configuration snapshot (`GET /api/v1/settings`) grouped into 6
+  sections with verification badges, interactive `U12` Eco heating curve with live `B3` operating
+  point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual boiler-room notes,
+  **Control Status & allowlist-gated Modbus Edit Mode** (21 verified `FC05`/`FC06` controls,
+  consolidated preview/confirm modal, sequential runner, `Dry run` toggle), **independent DB Power &
+  COP Calibration editor** (all 16 fields with local diff confirmation modal and `409` reload), and
+  a collapsible **Control Queue & Audit** drawer.
 
 ## Virtual Power Calibration
 
 `telemetry_fast` stores gap-capped (`SPRSUN_POLL_MAX_GAP_S=300`) linear trapezoidal basis columns,
-so updating `power_calibration` applies retroactively without rewriting history:
+so updating `power_calibration` (electrical and COP thermal constants) applies retroactively without
+rewriting history. Edit it from the **Settings (`Ustawienia`)** tab in the dashboard (independent of
+`SPRSUN_CONTROL_ENABLED`) or via the CLI (`uv run sprsun calibration set --set pump_min_w=93.0`), or
+directly in SQL:
 
 ```sql
 UPDATE power_calibration
@@ -126,6 +136,6 @@ uv run pytest -m integration -v
 | **3.3** | Open-Meteo `weather` service, frost risk, estimated COP / Carnot analytics | Done (merged) |
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
 | **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
-| **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Planned |
-| **4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, change history | Planned |
+| **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
+| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Offline-verified (ready for scoped `api` deploy) |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
