@@ -468,7 +468,14 @@ const REGISTER_LABELS = {
     antilegionella_end_hour: "Godzina końca AntiLegionella",
     timezone_onoff_enable: "Harmonogram ON/OFF (strefy)",
     timezone_setpoint_enable: "Harmonogram nastaw (strefy)",
+    eco_heat_x1_temp: "Krzywa grzania P1 (zewn.)",
+    eco_heat_x2_temp: "Krzywa grzania P2 (zewn.)",
+    eco_heat_x3_temp: "Krzywa grzania P3 (zewn.)",
+    eco_heat_x4_temp: "Krzywa grzania P4 (zewn.)",
     eco_heat_y1_temp: "Krzywa grzania P1 (zadana)",
+    eco_heat_y2_temp: "Krzywa grzania P2 (zadana)",
+    eco_heat_y3_temp: "Krzywa grzania P3 (zadana)",
+    eco_heat_y4_temp: "Krzywa grzania P4 (zadana)",
     eco_hot_water_y4_temp: "Krzywa CWU P4 (zadana)",
     timer1_tue_on_hour: "TIMER1 Wt ON (godz.)",
     timer2_mon_on_hour: "TIMER2 Pn ON (godz.)",
@@ -546,7 +553,14 @@ const REGISTER_LABELS = {
     antilegionella_end_hour: "AntiLegionella End Hour",
     timezone_onoff_enable: "Timezone ON/OFF Schedule",
     timezone_setpoint_enable: "Timezone Setpoint Schedule",
+    eco_heat_x1_temp: "Eco Heat Curve P1 (outdoor)",
+    eco_heat_x2_temp: "Eco Heat Curve P2 (outdoor)",
+    eco_heat_x3_temp: "Eco Heat Curve P3 (outdoor)",
+    eco_heat_x4_temp: "Eco Heat Curve P4 (outdoor)",
     eco_heat_y1_temp: "Eco Heat Curve P1 (target)",
+    eco_heat_y2_temp: "Eco Heat Curve P2 (target)",
+    eco_heat_y3_temp: "Eco Heat Curve P3 (target)",
+    eco_heat_y4_temp: "Eco Heat Curve P4 (target)",
     eco_hot_water_y4_temp: "Eco DHW Curve P4 (target)",
     timer1_tue_on_hour: "TIMER1 Tue ON (hour)",
     timer2_mon_on_hour: "TIMER2 Mon ON (hour)",
@@ -561,9 +575,26 @@ const REGISTER_LABELS = {
   },
 };
 
+const TIMER_DAY_LABELS = {
+  pl: { mon: "Pn", tue: "Wt", wed: "Śr", thu: "Cz", fri: "Pt", sat: "So", sun: "Nd" },
+  en: { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" },
+};
+
+const TIMER_KEY_RE = /^(timer[12])_(mon|tue|wed|thu|fri|sat|sun)_(on|off)_(hour|min)$/;
+
 export function translateRegisterLabel(key, meta = null, fallback = "", lang = currentLang) {
   const dict = REGISTER_LABELS[lang] || REGISTER_LABELS.pl;
-  const base = (key && dict[key]) || meta?.name || fallback || key || "—";
+  let base = key && dict[key];
+  if (!base && key) {
+    const match = TIMER_KEY_RE.exec(key);
+    if (match) {
+      const [, timer, day, edge, unit] = match;
+      const dayLabel = (TIMER_DAY_LABELS[lang] || TIMER_DAY_LABELS.pl)[day] || day;
+      const unitLabel = unit === "hour" ? (lang === "pl" ? "godz." : "hour") : "min";
+      base = `${timer.toUpperCase()} ${dayLabel} ${edge.toUpperCase()} (${unitLabel})`;
+    }
+  }
+  base = base || meta?.name || fallback || key || "—";
   if (meta && meta.verified === false && !String(base).includes("[?]")) {
     return `${base} [?]`;
   }

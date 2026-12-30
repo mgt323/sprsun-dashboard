@@ -2731,6 +2731,14 @@ summary:focus-visible {
   white-space: nowrap;
 }
 
+.inline-curve-edit .ctrl-num-compact {
+  width: 58px;
+}
+
+.inline-timer-edit .ctrl-num-compact {
+  width: 50px;
+}
+
 /* Native <dialog> Modals */
 .app-modal {
   padding: 0;
