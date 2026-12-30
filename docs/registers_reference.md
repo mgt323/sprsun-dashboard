@@ -62,7 +62,7 @@ Canonical human-readable reference for the Carel FW 2325 (`Code 1 3 2`, `FW 2325
 | `15` | `pump_delta_temp_setpoint` | `U08` | Delta temp.set | `int16 × 0.1 °C` | `20.0 °C` | `A/B-verified` | Tested `20.0 -> 20.1 -> 20.0 °C` with Pump auto enabled (Dec 30) |
 | `28` | `amb_temp_switch_setpoint` | `U10` | AmbTemp Switch Setp. | `int16 × 0.1 °C` | `15.0 °C` | `panel-matched` | Pending individual A/B test |
 | `29` | `amb_temp_switch_diff` | `U10` | Amb Temp.diff | `int16 × 0.1 °C` | `4.0 °C` | `panel-matched` | Pending individual A/B test |
-| `488` | `active_target_temp_candidate` | — | Active calculated target | `int16 × 0.1 °C` | `30.2 °C` | `telemetry-correlated` | Jumped `30.2 -> 35.7 -> 30.2 °C` on `U10` switch toggle |
+| `488` | `active_target_temp_candidate` | — | Active calculated target | `int16 × 0.1 °C` | `29.4 °C` | `panel-verified (RO)` | Read-only controller calculated setpoint displayed on Carel main screen (confirmed Dec 30; jumped `30.2 -> 35.7 -> 30.2 °C` on `U10` switch toggle) |
 
 ---
 

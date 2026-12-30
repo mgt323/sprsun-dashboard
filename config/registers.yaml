@@ -1040,7 +1040,7 @@ registers:
     notes: "Matches U10 Amb Temp.diff (4.0 °C); pending individual ENTER-committed A/B test."
 
   - key: active_target_temp_candidate
-    name: Active Calculated Target Temperature (Candidate)
+    name: Active Calculated Target Temperature
     fc: 3
     address: 488
     data_type: int16
@@ -1048,9 +1048,9 @@ registers:
     unit: "°C"
     group: config_mode
     poll_tier: fast
-    verified: false
-    source: live-diff-candidate
-    notes: "Observed reacting to Eco curve / mode switching (30.2 -> 35.7 -> 30.2 °C on U10 AmbTemp switch toggle, Dec 28)."
+    verified: true
+    source: panel-verified-fw2325
+    notes: "Read-only controller calculated setpoint displayed on Carel main screen (panel-confirmed Dec 30; observed reacting to Eco curve / U10 switch toggle)."
 
   # =========================================================================
   # Configuration — Eco Mode Curves U11..U13 (FC03 276..296, 336..338)

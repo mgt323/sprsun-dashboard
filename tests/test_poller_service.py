@@ -328,3 +328,25 @@ def test_slow_snapshot_ignores_volatile_diffs_and_handles_legacy_expansion() -> 
     assert d_edit.should_persist is True
     assert d_edit.reason == "changed"
     assert d_edit.diff == {"fc3:1": {"old": 285, "new": 286}}
+
+
+def test_fast_cycle_persists_verified_non_column_active_target_in_candidates() -> None:
+    from sprsun_monitor.registers.loader import load_register_map
+
+    reg_map = load_register_map(Path("config/registers.yaml"))
+    tx = MockFW2325Transport()
+    sink = InMemorySink()
+    t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=UTC)
+    poller = TwoTierPoller(
+        tx,
+        reg_map,
+        sink,
+        PollerConfig(),
+        retries=0,
+        now_fn=lambda: t0,
+        sleep_fn=lambda _s: None,
+    )
+    row = poller.run_fast_cycle()
+    assert row is not None
+    assert "active_target_temp_candidate" in row.candidates
+    assert row.candidates["active_target_temp_candidate"] == pytest.approx(30.2)

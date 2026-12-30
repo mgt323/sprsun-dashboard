@@ -43,6 +43,12 @@ from sprsun_monitor.storage.models import (
 
 logger = logging.getLogger(__name__)
 
+_DEDICATED_FAST_KEYS = (
+    frozenset(VERIFIED_FLOAT_FIELDS)
+    | frozenset(VERIFIED_INT_FIELDS)
+    | frozenset(VERIFIED_BOOL_FIELDS)
+)
+
 
 class StorageSink(Protocol):
     """Storage interface required by `TwoTierPoller` (decoupled from psycopg)."""
@@ -573,7 +579,7 @@ class TwoTierPoller:
                     val = decode_register(reg, raw_slice).value
                     decoded[reg.key] = val
                     if (
-                        not reg.verified
+                        reg.key not in _DEDICATED_FAST_KEYS
                         and reg.fc in (FunctionCode.HOLDING_REGISTERS, FunctionCode.INPUT_REGISTERS)
                         and reg.data_type != DataType.BITMASK
                         and isinstance(val, (int, float, bool))

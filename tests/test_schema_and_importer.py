@@ -40,8 +40,8 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
 
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
-    assert len(verified) == 97
-    assert len(unverified) == 78
+    assert len(verified) == 98
+    assert len(unverified) == 77
 
     # C101 controller RTC buffer (FC03 182..187) stays slow; hour/minute are A/B-verified.
     for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_weekday"):
@@ -66,6 +66,14 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         assert fast_reg is not None
         assert fast_reg.poll_tier == PollTier.FAST
     assert reg_map.registers_for_tier(PollTier.MEDIUM) == []
+
+    # FC03@488 active calculated setpoint is verified read-only (never writable).
+    target_reg = reg_map.by_key("active_target_temp_candidate")
+    assert target_reg is not None
+    assert target_reg.verified is True
+    assert target_reg.poll_tier == PollTier.FAST
+    assert target_reg.write_policy is None
+    assert target_reg.is_writable is False
 
     # Raw capture blocks: 2 fast, 10 slow.
     assert len(reg_map.raw_blocks) == 12
