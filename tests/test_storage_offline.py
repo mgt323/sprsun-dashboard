@@ -863,3 +863,65 @@ def test_phase4b_calibration_fallback_leader_lock_and_control_repos() -> None:
         CalibrationPatch(pump_min_w=None)
     clear_notes = CalibrationPatch(notes=None)
     assert "notes" in clear_notes.model_fields_set and clear_notes.notes is None
+
+
+def test_readonly_repository_query_energy_calendar_month_year_and_fallback() -> None:
+    t_now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    cal_row = (
+        "default", 0.95, 0.92, 25.0, 5.0, 120.0, 800.0, 93.0, 0.0, 0.0, 40.0, 3000.0, 18.0,
+        "vi", t_now, "test", 16.5, 1.07,
+    )
+
+    def make_handler(*, missing_weather: bool = False) -> Any:
+        def _handler(sql: str, _params: Any) -> list[Any]:
+            if "FROM power_calibration" in sql:
+                return [cal_row]
+            if "SELECT MIN(ts), MAX(ts)" in sql:
+                return [(datetime(2025, 11, 1, tzinfo=UTC), t_now)]
+            if "FROM telemetry_fast" in sql:
+                # slot 15: valid_hours=24, comp_run=10, motor=12, vi=13, fan=10, fan_c=2,
+                # pump=24, pump_c=24, chassis=0, crank=0, backup=0, count=3400, gaps=0, b3=2.5
+                return [
+                    (15, 24.0, 10.0, 12.0, 13.0, 10.0, 2.0, 24.0, 24.0, 0.0, 0.0, 0.0, 3400, 0, 2.5)
+                ]
+            if "FROM weather_hourly" in sql:
+                if missing_weather:
+                    raise psycopg.errors.UndefinedTable('relation "weather_hourly" does not exist')
+                return [(15, 24, 1.2)]
+            return []
+
+        return _handler
+
+    # Month mode: November has 30 buckets; prefers Open-Meteo over clean B3
+    repo = ReadOnlyStorageRepository(StubPool(make_handler(missing_weather=False)))
+    nov = repo.query_energy_calendar(
+        mode="month", year=2026, month=11, model="vi", tz="Europe/Warsaw", now_utc=t_now
+    )
+    assert nov.mode == "month"
+    assert nov.year == 2026
+    assert nov.month == 11
+    assert len(nov.buckets) == 30
+    assert nov.available_years == [2026, 2025]
+    d15 = nov.buckets[14]
+    assert d15.index == 15
+    assert d15.total_kwh is not None and d15.total_kwh > 0
+    assert d15.avg_outdoor_temp_c == pytest.approx(1.2)
+    assert d15.outdoor_temp_source == "open_meteo"
+    assert nov.buckets[0].total_kwh is None
+
+    # Leap February 2024 has 29 buckets; missing weather_hourly falls back to clean B3
+    repo_no_wx = ReadOnlyStorageRepository(StubPool(make_handler(missing_weather=True)))
+    feb = repo_no_wx.query_energy_calendar(
+        mode="month", year=2024, month=2, model="direct", tz="Europe/Warsaw", now_utc=t_now
+    )
+    assert len(feb.buckets) == 29
+    assert feb.buckets[14].avg_outdoor_temp_c == pytest.approx(2.5)
+    assert feb.buckets[14].outdoor_temp_source == "b3_clean"
+
+    # Year mode returns 12 monthly buckets
+    yr = repo.query_energy_calendar(
+        mode="year", year=2026, model="vi", tz="Europe/Warsaw", now_utc=t_now
+    )
+    assert yr.mode == "year"
+    assert yr.month is None
+    assert len(yr.buckets) == 12

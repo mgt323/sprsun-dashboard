@@ -526,3 +526,30 @@ class EnergyTemperatureProfile(BaseModel):
     bucket_size: Literal["15m", "1h"]
     active_power: list[ActivePowerBucketPoint] = Field(default_factory=list)
     daily_signature: list[DailySignaturePoint] = Field(default_factory=list)
+
+
+class EnergyCalendarBucket(BaseModel):
+    """Single day (month mode) or month (year mode) total energy and outdoor temp."""
+
+    index: int
+    period_start: datetime
+    total_kwh: float | None = None
+    avg_outdoor_temp_c: float | None = None
+    outdoor_temp_source: Literal["open_meteo", "b3_clean"] | None = None
+    coverage_pct: float = 0.0
+    valid_hours: float = 0.0
+    sample_count: int = 0
+
+
+class EnergyCalendarReport(BaseModel):
+    """Calendar month/year rollup backing the Energy & Outdoor Temp combo chart."""
+
+    mode: Literal["month", "year"]
+    year: int
+    month: int | None = None
+    tz: str
+    model: Literal["vi", "direct"]
+    available_years: list[int] = Field(default_factory=list)
+    total_kwh: float = 0.0
+    avg_outdoor_temp_c: float | None = None
+    buckets: list[EnergyCalendarBucket] = Field(default_factory=list)

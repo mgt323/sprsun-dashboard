@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 import psycopg_pool
@@ -27,6 +29,8 @@ from sprsun_monitor.storage.models import (
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
+    EnergyCalendarBucket,
+    EnergyCalendarReport,
     EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
@@ -1147,6 +1151,205 @@ class ReadOnlyStorageRepository:
                 bucket_size=bucket_size,
                 active_power=active_points,
                 daily_signature=daily_points,
+            )
+
+        return self._run_db(_op)
+
+    def query_energy_calendar(
+        self,
+        *,
+        mode: Literal["month", "year"],
+        year: int,
+        month: int | None = None,
+        model: Literal["vi", "direct"] | None = None,
+        tz: str,
+        now_utc: datetime | None = None,
+    ) -> EnergyCalendarReport:
+        """Query DST-safe calendar month (days 1..31) or year (months 1..12) energy & temp."""
+        validated_tz = validate_iana_timezone(tz)
+        tz_obj = ZoneInfo(validated_tz)
+        effective_now_utc = _ensure_utc(now_utc) if now_utc is not None else datetime.now(UTC)
+        current_local_year = effective_now_utc.astimezone(tz_obj).year
+
+        if mode == "month":
+            if month is None or not (1 <= month <= 12):
+                raise ValueError(f"month must be 1..12 in month mode; got {month!r}")
+            slot_count = calendar.monthrange(year, month)[1]
+            local_start = datetime(year, month, 1, 0, 0, tzinfo=tz_obj)
+            end_year = year + (1 if month == 12 else 0)
+            end_month = 1 if month == 12 else month + 1
+            local_end = datetime(end_year, end_month, 1, 0, 0, tzinfo=tz_obj)
+            extract_part = "DAY"
+            resolved_month: int | None = month
+        else:
+            slot_count = 12
+            local_start = datetime(year, 1, 1, 0, 0, tzinfo=tz_obj)
+            local_end = datetime(year + 1, 1, 1, 0, 0, tzinfo=tz_obj)
+            extract_part = "MONTH"
+            resolved_month = None
+
+        start_utc = local_start.astimezone(UTC)
+        end_utc = local_end.astimezone(UTC)
+        weather_end_utc = min(end_utc, effective_now_utc)
+        defrost_expr = _is_defrost_sql_expr(FC02_D03_DEFROST_BIT)
+
+        telemetry_sql = f"""
+            SELECT
+                EXTRACT({extract_part} FROM ts AT TIME ZONE %s)::int AS slot_idx,
+                {_BASIS_AND_COUNT_COLUMNS},
+                AVG(outdoor_temp_c) FILTER (WHERE NOT ({defrost_expr})) AS clean_outdoor_temp_c
+            FROM telemetry_fast
+            WHERE ts >= %s AND ts < %s
+            GROUP BY 1
+            ORDER BY 1
+        """
+
+        weather_sql = f"""
+            SELECT
+                EXTRACT({extract_part} FROM ts AT TIME ZONE %s)::int AS slot_idx,
+                COUNT(temperature_2m),
+                AVG(temperature_2m)
+            FROM weather_hourly
+            WHERE ts >= %s AND ts < %s
+            GROUP BY 1
+            ORDER BY 1
+        """
+
+        def _op(conn: Any) -> EnergyCalendarReport:
+            cal = _fetch_active_calibration(conn)
+            selected_model: Literal["vi", "direct"] = model or cal.default_comp_model
+
+            years_set: set[int] = {year, current_local_year}
+            with conn.cursor() as cur:
+                cur.execute("SELECT MIN(ts), MAX(ts) FROM telemetry_fast")
+                bounds_row = cur.fetchone()
+                if bounds_row and bounds_row[0] is not None and bounds_row[1] is not None:
+                    min_y = _ensure_utc(bounds_row[0]).astimezone(tz_obj).year
+                    max_y = _ensure_utc(bounds_row[1]).astimezone(tz_obj).year
+                    for y in range(min_y, max(max_y, current_local_year) + 1):
+                        years_set.add(y)
+
+                cur.execute(telemetry_sql, (validated_tz, start_utc, end_utc))
+                tel_by_slot: dict[int, Sequence[Any]] = {
+                    int(r[0]): r for r in cur.fetchall() if r[0] is not None
+                }
+
+            weather_by_slot: dict[int, tuple[int, float | None]] = {}
+            if start_utc < weather_end_utc:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(weather_sql, (validated_tz, start_utc, weather_end_utc))
+                        for w_row in cur.fetchall():
+                            if w_row[0] is not None:
+                                weather_by_slot[int(w_row[0])] = (
+                                    int(w_row[1] or 0),
+                                    _opt_float(w_row[2]),
+                                )
+                except psycopg.errors.UndefinedTable:
+                    weather_by_slot = {}
+
+            buckets: list[EnergyCalendarBucket] = []
+            total_kwh_sum = 0.0
+            weighted_temp_sum = 0.0
+            weighted_temp_w = 0.0
+            plain_temps: list[float] = []
+
+            for idx in range(1, slot_count + 1):
+                if mode == "month":
+                    assert resolved_month is not None
+                    p_local_start = datetime(year, resolved_month, idx, 0, 0, tzinfo=tz_obj)
+                    if idx < slot_count:
+                        p_local_end = datetime(year, resolved_month, idx + 1, 0, 0, tzinfo=tz_obj)
+                    else:
+                        p_local_end = local_end
+                else:
+                    p_local_start = datetime(year, idx, 1, 0, 0, tzinfo=tz_obj)
+                    if idx < 12:
+                        p_local_end = datetime(year, idx + 1, 1, 0, 0, tzinfo=tz_obj)
+                    else:
+                        p_local_end = local_end
+
+                p_start_utc = p_local_start.astimezone(UTC)
+                p_end_utc = p_local_end.astimezone(UTC)
+                expected_hours = max(1e-9, (p_end_utc - p_start_utc).total_seconds() / 3600.0)
+
+                tel_row = tel_by_slot.get(idx)
+                sample_count = 0
+                valid_hours = 0.0
+                bucket_kwh: float | None = None
+                coverage_pct = 0.0
+                b3_clean: float | None = None
+
+                if tel_row is not None:
+                    basis = _basis_from_row(tel_row, offset=1)
+                    sample_count = int(tel_row[12] or 0)
+                    valid_hours = basis.valid_hours
+                    b3_clean = _opt_float(tel_row[14])
+                    if sample_count > 0:
+                        energy = evaluate_basis_energy(basis, cal)
+                        raw_kwh = (
+                            energy.total_kwh_vi
+                            if selected_model == "vi"
+                            else energy.total_kwh_direct
+                        )
+                        bucket_kwh = round(raw_kwh, 3)
+                        total_kwh_sum += raw_kwh
+                        coverage_pct = round(min(100.0, (valid_hours / expected_hours) * 100.0), 1)
+
+                w_entry = weather_by_slot.get(idx)
+                w_count = w_entry[0] if w_entry is not None else 0
+                w_temp = w_entry[1] if w_entry is not None else None
+                min_w = (
+                    max(1, min(12, int(valid_hours * 0.5)))
+                    if mode == "month"
+                    else max(12, int(valid_hours * 0.5))
+                )
+
+                outdoor_temp_c: float | None = None
+                outdoor_source: Literal["open_meteo", "b3_clean"] | None = None
+                if w_temp is not None and (w_count >= min_w or (b3_clean is None and w_count >= 1)):
+                    outdoor_temp_c = round(w_temp, 2)
+                    outdoor_source = "open_meteo"
+                elif b3_clean is not None:
+                    outdoor_temp_c = round(b3_clean, 2)
+                    outdoor_source = "b3_clean"
+
+                if outdoor_temp_c is not None:
+                    plain_temps.append(outdoor_temp_c)
+                    if valid_hours > 0.0:
+                        weighted_temp_sum += outdoor_temp_c * valid_hours
+                        weighted_temp_w += valid_hours
+
+                buckets.append(
+                    EnergyCalendarBucket(
+                        index=idx,
+                        period_start=p_start_utc,
+                        total_kwh=bucket_kwh,
+                        avg_outdoor_temp_c=outdoor_temp_c,
+                        outdoor_temp_source=outdoor_source,
+                        coverage_pct=coverage_pct,
+                        valid_hours=round(valid_hours, 2),
+                        sample_count=sample_count,
+                    )
+                )
+
+            if weighted_temp_w > 0.0:
+                avg_outdoor_summary: float | None = round(weighted_temp_sum / weighted_temp_w, 2)
+            elif plain_temps:
+                avg_outdoor_summary = round(sum(plain_temps) / len(plain_temps), 2)
+            else:
+                avg_outdoor_summary = None
+
+            return EnergyCalendarReport(
+                mode=mode,
+                year=year,
+                month=resolved_month,
+                tz=validated_tz,
+                model=selected_model,
+                available_years=sorted(years_set, reverse=True),
+                total_kwh=round(total_kwh_sum, 3),
+                avg_outdoor_temp_c=avg_outdoor_summary,
+                buckets=buckets,
             )
 
         return self._run_db(_op)

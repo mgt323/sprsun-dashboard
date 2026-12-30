@@ -21,6 +21,7 @@ from sprsun_monitor.api.schemas import (
     CurrentWeatherSnapshot,
     DiagnosticsResponse,
     DutyCycleRelaySeries,
+    EnergyCalendarResponse,
     EnergyResponse,
     EnergyTemperatureProfileResponse,
     FoulingBandSeries,
@@ -863,6 +864,33 @@ def get_energy_temperature_profile(
         now_utc=now_utc,
     )
     return EnergyTemperatureProfileResponse(**profile.model_dump())
+
+
+@router.get("/api/v1/energy/calendar", response_model=EnergyCalendarResponse)
+def get_energy_calendar(
+    request: Request,
+    mode: Literal["month", "year"] = "month",
+    year: int | None = Query(default=None, ge=2020, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    model: Literal["vi", "direct"] | None = None,
+    tz: str | None = None,
+) -> EnergyCalendarResponse:
+    """Return DST-safe monthly (days 1..31) or yearly (months 1..12) kWh and outdoor temp."""
+    repo, _reg_map, api_cfg, now_fn = _get_state(request)
+    now_utc = now_fn()
+    validated_tz = validate_iana_timezone(tz if tz is not None else api_cfg.display_timezone)
+    now_local = now_utc.astimezone(ZoneInfo(validated_tz))
+    resolved_year = year if year is not None else now_local.year
+    resolved_month = (month if month is not None else now_local.month) if mode == "month" else None
+    report = repo.query_energy_calendar(
+        mode=mode,
+        year=resolved_year,
+        month=resolved_month,
+        model=model,
+        tz=validated_tz,
+        now_utc=now_utc,
+    )
+    return EnergyCalendarResponse(**report.model_dump())
 
 
 @router.get("/api/v1/fouling", response_model=FoulingResponse)
