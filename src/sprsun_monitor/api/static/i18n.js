@@ -767,6 +767,8 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Aktualny stan pompy ciepła",
     "kpi.hydraulicsLabel": "Zasilanie / Powrót i ΔT",
+    "kpi.setpointBadge": "Zadana: {value}",
+    "kpi.setpointTitle": "Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)",
     "kpi.dhwLabel": "Zasobnik CWU",
     "kpi.dhwDiff": "CWU − Zasilanie: {value}",
     "kpi.outdoorLabel": "Temperatura zewnętrzna",
@@ -808,7 +810,7 @@ const MESSAGES = {
     "drawer.eevMain": "Zawór EEV główny",
     "drawer.eevEvi": "Zawór EEV wtryskowy",
     "drawer.unitStatus": "Status jednostki",
-    "drawer.targetTemp": "Zadana z krzywej [?]",
+    "drawer.targetTemp": "Zadana z krzywej",
     "drawer.powerBreakdown": "Rozbicie mocy chwilowej",
     "drawer.powerBreakdownFmt":
       "Sprężarka {comp} · Wentylator {fan} · Pompa {pump} · Grzałki {heaters} · Elektronika {standby}",
@@ -1298,6 +1300,8 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Live heat pump snapshot",
     "kpi.hydraulicsLabel": "Supply / Return & ΔT",
+    "kpi.setpointBadge": "Setpoint: {value}",
+    "kpi.setpointTitle": "Current active setpoint calculated by the controller (read-only)",
     "kpi.dhwLabel": "DHW Tank",
     "kpi.dhwDiff": "DHW − Supply: {value}",
     "kpi.outdoorLabel": "Outdoor temp",
@@ -1339,7 +1343,7 @@ const MESSAGES = {
     "drawer.eevMain": "Main EEV",
     "drawer.eevEvi": "Secondary EEV",
     "drawer.unitStatus": "Unit Status",
-    "drawer.targetTemp": "Active target [?]",
+    "drawer.targetTemp": "Active target",
     "drawer.powerBreakdown": "Power Breakdown",
     "drawer.powerBreakdownFmt":
       "Comp {comp} · Fan {fan} · Pump {pump} · Heaters {heaters} · Standby {standby}",

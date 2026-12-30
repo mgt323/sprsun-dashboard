@@ -168,7 +168,10 @@
 
     <section class="kpi-strip" id="kpi-strip" data-i18n-aria-label="kpi.sectionAria" aria-label="Aktualny stan pompy ciepła">
       <article class="kpi-card" id="kpi-hydraulics">
-        <div class="kpi-label" data-i18n="kpi.hydraulicsLabel">Zasilanie / Powrót i ΔT</div>
+        <div class="kpi-label">
+          <span data-i18n="kpi.hydraulicsLabel">Zasilanie / Powrót i ΔT</span>
+          <span class="badge kpi-setpoint-badge" id="kpi-setpoint-badge" data-i18n-title="kpi.setpointTitle" title="Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)">Zadana: —</span>
+        </div>
         <div class="kpi-primary" id="kpi-b2-b1">—</div>
         <div class="kpi-sub" id="kpi-delta-t">ΔT: —</div>
       </article>
@@ -393,7 +396,7 @@
           <div class="tech-item"><dt data-i18n="drawer.eevMain">Zawór EEV główny</dt><dd id="tech-eev-main">—</dd></div>
           <div class="tech-item"><dt data-i18n="drawer.eevEvi">Zawór EEV wtryskowy</dt><dd id="tech-eev-evi">—</dd></div>
           <div class="tech-item"><dt data-i18n="drawer.unitStatus">Status jednostki</dt><dd id="tech-unit-status">—</dd></div>
-          <div class="tech-item"><dt data-i18n="drawer.targetTemp">Zadana z krzywej [?]</dt><dd id="tech-target-temp">—</dd></div>
+          <div class="tech-item"><dt data-i18n="drawer.targetTemp">Zadana z krzywej</dt><dd id="tech-target-temp">—</dd></div>
           <div class="tech-item tech-item-wide"><dt data-i18n="drawer.powerBreakdown">Rozbicie mocy chwilowej</dt><dd id="tech-power-breakdown">—</dd></div>
         </dl>
       </details>

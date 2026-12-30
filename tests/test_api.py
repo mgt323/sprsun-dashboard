@@ -828,6 +828,8 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="table-settings-curves"' not in index_res.text
     assert 'id="tz-pill"' not in index_res.text
     assert 'class="controls-bar"' not in index_res.text
+    kpi_hydraulics = index_res.text.split('id="kpi-hydraulics"', 1)[1].split("</article>", 1)[0]
+    assert 'id="kpi-setpoint-badge"' in kpi_hydraulics
     kpi_power_section = index_res.text.split('id="kpi-power"', 1)[1].split("</article>", 1)[0]
     assert 'id="model-group"' in kpi_power_section
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
@@ -1238,6 +1240,14 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["curves_setpoints"]["heat"][0]["x_c"] == pytest.approx(-9.6)
     assert full["groups"]["curves_setpoints"]["heat"][0]["y_c"] == pytest.approx(32.1)
     assert full["groups"]["curves_setpoints"]["heat"][3]["y_c"] == pytest.approx(29.9)
+    target_param = next(
+        p
+        for p in full["groups"]["curves_setpoints"]["params"]
+        if p["key"] == "active_target_temp_candidate"
+    )
+    assert target_param["verification_status"] == "ab_verified"
+    assert target_param["control_mode"] == "readonly_status"
+    assert target_param["write_candidate"] is False
     assert full["groups"]["clock_schedule"]["rtc"]["formatted"] == "2026-12-28 20:45"
     for rtc_param in full["groups"]["clock_schedule"]["rtc"]["params"]:
         assert rtc_param["control_mode"] == "readonly_status"

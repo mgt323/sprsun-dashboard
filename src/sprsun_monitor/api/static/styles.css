@@ -1050,9 +1050,16 @@ summary:focus-visible {
   transition: background-color var(--dur-snappy) var(--ease-snappy);
 }
 
+#kpi-hydraulics .kpi-label,
 #kpi-power .kpi-label {
   flex-wrap: wrap;
   gap: 4px 8px;
+}
+
+.kpi-setpoint-badge {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: rgba(78, 184, 168, 0.28);
 }
 
 .kpi-card + .kpi-card {
