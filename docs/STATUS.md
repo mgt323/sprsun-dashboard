@@ -77,6 +77,13 @@
 
 ## 5. Implementation Journal
 
+### 2026-12-30 — Phase 4d Calendar Energy Consumption & Outdoor Temperature Chart
+
+- **Completed:** Added a DST-safe monthly/yearly **Energy Consumption & Average Outdoor Temperature** combo chart (single total `kWh` bars + outdoor `°C` line) on the Energy tab backed by a new read-only `GET /api/v1/energy/calendar` endpoint:
+  - Added `EnergyCalendarBucket` / `EnergyCalendarReport` (`storage/models.py`), `ReadOnlyStorageRepository.query_energy_calendar()` (`storage/read_repository.py`) joining `weather_hourly` (Open-Meteo, capped at `min(end_utc, now_utc)` so forecasts never pollute averages) with defrost-free `B3` fallback, `EnergyCalendarResponse` (`api/schemas.py`), and `GET /api/v1/energy/calendar` (`api/routes.py`, strictly read-only).
+  - Added `#energy-calendar-card` (`api/static/{api.js,i18n.js,index.html,styles.css,charts.js,app.js}`) with `Miesiąc | Rok` (`Month | Year`) mode switch, localized Month dropdown (hidden in Year mode), Year dropdown (visible in both modes), live `VI | Direct` sync, `0 °C` dashed reference line, and cache-only `PL <-> EN` / theme re-rendering.
+- **Verified:** `uv run ruff check src tests`, offline `uv run pytest -q` (117 passed, 6 integration deselected; incl. `test_readonly_guard.py`, `test_static_assets.py`, 4-route non-`GET` OpenAPI guard, calendar storage & API tests), and headless browser checks against an offline mock FastAPI server at `1440×900` and `375×812` confirming Month (`30`/`31` bars), Year (`12` bars), `VI`/`Direct` totals, `0` extra fetches on `EN` switch, `0` console errors, and `0` horizontal overflow (plus mobile `interval: 2`, `grid.top: 56`, and `animation: false` polish).
+
 ### 2026-12-30 — Phase 4d Interactive Eco Heating Curve Editor (3-Mode Switcher & Drag-and-Drop)
 
 - **Completed:** Upgraded the `"Krzywa grzewcza Eco i nastawy bazowe"` (`#settings-curves-card`) section across `api/static/{i18n.js,index.html,styles.css,charts.js,settings.js,app.js}` with zero backend API, schema, or write-gate changes:
