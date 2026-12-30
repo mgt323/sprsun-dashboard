@@ -2,10 +2,10 @@
 
 ## 1. Current Snapshot
 
-- **Active branch:** `phase-4c/control-calibration-ui`
-- **Current phase:** Phase 4b merged (PR #10); Phase 4c Control & Calibration UI offline-verified, browser-verified, and live-verified (pending PR merge)
+- **Active branch:** `phase-4d/ui-upgrade-settings-extension`
+- **Current phase:** Phase 4c merged (PR #11); starting Phase 4d (UI Upgrade & Settings Extension); Phase 4e (`tinytuya` indoor sensor) planned
 - **Operational status:** `timescaledb`, `poller`, `weather`, and `api` (`0.0.0.0:8080`) running; `SPRSUN_CONTROL_ENABLED=true` verified end-to-end on both `api` and `poller`
-- **Last updated:** `2026-12-29`
+- **Last updated:** `2026-12-30`
 
 ## 2. Project Roadmap (Phases 0–5)
 
@@ -21,7 +21,9 @@
 | **Phase 3.4 — Dashboard UI Rework & Animated Circuit** | Graphite instrument console (dark default, persisted light theme), animated series glycol schematic (pump rotor and heat-flow arrows reverse during defrost; labels/icons replace sensor codes), localized COP/SCOP/Carnot and weather widgets, cached 48 h frost-risk forecast, token-based ECharts theming, separate loading/missing/stale/paused states, and offline/i18n asset checks (`tests/test_static_assets.py`). | **Done** *(merged / PR #7)* | `src/sprsun_monitor/api/static/{index.html,styles.css,app.js,charts.js,widgets.js,schematic.js,i18n.js}`, `tests/test_static_assets.py`. |
 | **Phase 4a — Configuration Map (RO)** | Read and map Carel setpoint/config registers (`FC01`/`FC03`: heating curve, differentials/hysteresis, pump mode, defrost, RTC, `Timezone`), complete `config_snapshots`, read-only Settings tab in the UI. *Role:* Zero risk; resolves the `Timezone` question and builds the parameter catalog for 4b and AI. | **Done** *(Live-Verified / PR #9)* | Expanded `config/registers.yaml`, `docs/registers_reference.md`, full 10-block `config_snapshots`, `GET /api/v1/settings`, read-only Settings UI tab. |
 | **4b — Write Gateway (Backend + CLI)** | Write authorization, command queue in `poller`, `allowlist` of verified registers, *read-after-write* verification, `control_audit_log`, power/COP calibration editing in DB, CLI command (`sprsun set`). *Role:* Rigorous verification of Modbus writes under controlled conditions before exposing control in the browser. | **Done** *(merged / PR #10)* | `docs/designs/phase4b_control_and_calibration.md`, `003_control_and_calibration.sql`, `modbus/{control_protocol,write_gate}.py`, `storage/control_repository.py`, `api/control_routes.py`, `sprsun set`/`control`/`calibration` CLI. |
-| **4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, and change history. *Role:* Convenient control over LAN/Tailscale and a ready execution path for AI recommendations. | **Live-Verified** *(PR open)* | `api/static/{modal,calibration,settings,api,app,i18n,index.html,styles.css}`, `api/control_routes.py` slow-poll freshness fix, `tests/test_{api,control_and_calibration_api,static_assets}.py`. |
+| **4c — Control & Calibration UI** | Unlockable control session, forms for key setpoints (5–6 groups), power/COP calibration editor, live queue status, confirmation modal, and change history. *Role:* Convenient control over LAN/Tailscale and a ready execution path for AI recommendations. | **Done** *(merged / PR #11)* | `api/static/{modal,calibration,settings,api,app,i18n,index.html,styles.css}`, `api/control_routes.py` slow-poll freshness fix, `tests/test_{api,control_and_calibration_api,static_assets}.py`. |
+| **4d — UI Upgrade & Settings Extension** | Mobile/UX polish (tab bar visibility, audit drawer auto-refresh), UI `<select>` support for verified `enum` registers (`work_mode`, `pump_work_mode`, `fan_mode`), and expanded `config/registers.yaml` write allowlist after Tier 1/2 equivalence-class A/B checks (`U03` hysteresis, `U04` PID, `U05` pump mode, `U12` Eco heating curve, `TIMER1`). | **In Progress** | Expanded `config/registers.yaml` allowlist, `enum` editor in `settings.js`, UI/UX polish. |
+| **4e — Indoor Sensor (`tinytuya`)** | Local LAN indoor temperature & humidity sensor integration using `tinytuya`, isolated polling service & additive DB table, read-only API exposure, and dashboard display to provide indoor comfort feedback for Phase 5 analytics/AI tuning. | **Planned** | `tinytuya` indoor sensor service, additive SQL migration, API & UI indoor comfort readouts. |
 | **Phase 5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched telemetry, periodic reports, and concrete setpoint adjustment proposals with rationale, optionally approved through the 4c modal. *Role:* Pure analytics layer built on mature data and a finalized control contract. | **Planned** | `analytics/` package, periodic diagnostic reports, setpoint recommendations (optional 4c approval hook). |
 
 ## 3. Physical System & Ground-Truth Topology

@@ -139,5 +139,7 @@ uv run pytest -m integration -v
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
 | **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
-| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Live-verified (PR open) |
+| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Done (merged / PR #11) |
+| **4d — UI Upgrade & Settings Extension** | Mobile/UX polish, auto-refresh on audit drawer open, expanded verified register allowlist (Tier 1/2 incl. `U12` Eco curve, `TIMER1`, `U03` hysteresis, `U04` PID, `U05` pump mode & enum `<select>` support) | In progress |
+| **4e — Indoor Sensor (`tinytuya`)** | Local LAN indoor temperature/humidity sensor ingestion via `tinytuya`, storage/API extensions, and UI integration for room comfort context & Phase 5 tuning | Planned |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
