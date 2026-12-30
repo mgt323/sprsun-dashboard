@@ -1376,7 +1376,6 @@ async function fetchSettingsTab() {
 
   if (settings && !settingsCtrl?.isEditMode()) {
     state.settingsCache = settings;
-    charts.renderEcoCurve(settings.groups?.curves_setpoints, { tz: state.tz });
   }
   settingsCtrl?.setData({
     settings,
@@ -1470,9 +1469,6 @@ function rerenderActiveTabFromCache() {
   } else if (state.activeTab === "settings") {
     settingsCtrl?.rerenderFromCache();
     calibrationCtrl?.rerenderFromCache();
-    if (state.settingsCache) {
-      charts.renderEcoCurve(state.settingsCache.groups?.curves_setpoints, { tz: state.tz });
-    }
   }
 }
 

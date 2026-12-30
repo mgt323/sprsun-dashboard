@@ -2279,6 +2279,9 @@ summary:focus-visible {
   .chart-scatter {
     height: 280px;
   }
+  .chart-eco-curve {
+    height: 300px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2352,9 +2355,244 @@ summary:focus-visible {
 
 .settings-curves-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: var(--gap);
   align-items: start;
+}
+
+.curves-header-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.curves-mode-switch [data-curve-mode="heat"].is-active {
+  color: var(--hot);
+  background: var(--state-heating-bg);
+  border-color: var(--state-heating-border);
+  box-shadow: none;
+}
+
+.curves-mode-switch [data-curve-mode="cool"].is-active {
+  color: var(--cold);
+  background: var(--state-defrost-bg);
+  border-color: var(--state-defrost-border);
+  box-shadow: none;
+}
+
+.curves-mode-switch [data-curve-mode="hot_water"].is-active {
+  color: var(--series-dhw);
+  background: rgba(180, 148, 232, 0.14);
+  border-color: rgba(180, 148, 232, 0.36);
+  box-shadow: none;
+}
+
+.curve-chart-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chart-eco-curve {
+  height: 360px;
+}
+
+.curve-chart-status {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+}
+
+.curve-chart-status.is-editable {
+  border-color: rgba(78, 184, 168, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.curve-chart-status.is-partial {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.curve-drag-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 20;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.curve-points-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+
+.curve-points-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+.curve-points-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.curve-points-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.curve-point-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  transition:
+    background-color var(--dur-snappy) var(--ease-snappy),
+    box-shadow var(--dur-snappy) var(--ease-snappy);
+}
+
+.curve-point-row + .curve-point-row {
+  border-top: 1px solid var(--border);
+}
+
+.curve-point-row.is-ro-muted {
+  opacity: 0.72;
+}
+
+.curve-point-row.is-dirty {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.curve-point-row.is-invalid {
+  background: var(--err-soft);
+  box-shadow: inset 3px 0 0 var(--err);
+}
+
+.curve-point-row.is-dragging {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.curve-point-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.curve-points-panel[data-curve-mode="heat"] .curve-point-badge {
+  color: var(--hot);
+  background: var(--state-heating-bg);
+  border-color: var(--state-heating-border);
+}
+
+.curve-points-panel[data-curve-mode="cool"] .curve-point-badge {
+  color: var(--cold);
+  background: var(--state-defrost-bg);
+  border-color: var(--state-defrost-border);
+}
+
+.curve-points-panel[data-curve-mode="hot_water"] .curve-point-badge {
+  color: var(--series-dhw);
+  background: rgba(180, 148, 232, 0.14);
+  border-color: rgba(180, 148, 232, 0.36);
+}
+
+.curve-point-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.curve-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.curve-field-label {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.curve-field-value {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.curve-field-arrow {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-top: 12px;
+}
+
+.curve-ro-pill {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.curve-ro-pill.is-partial {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
 }
 
 .settings-curves-tables {

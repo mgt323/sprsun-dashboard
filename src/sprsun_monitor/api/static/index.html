@@ -760,21 +760,35 @@
         </div>
       </div>
 
-      <div class="panel-card">
-        <div class="panel-header">
+      <div class="panel-card" id="settings-curves-card">
+        <div class="panel-header settings-curves-header">
           <div>
             <h2 data-i18n="settings.groupCurves">Krzywa grzewcza Eco i nastawy bazowe</h2>
             <p class="panel-note" data-i18n="settings.groupCurvesNote">U01 oraz U11–U13 · punkt bieżący wg czujnika pompy B3</p>
           </div>
-          <div class="panel-tools">
+          <div class="panel-tools curves-header-tools">
+            <div class="control-group control-group-sm curves-mode-switch" role="group" id="eco-curve-mode-group" data-i18n-aria-label="settings.curveModeAria" aria-label="Tryb krzywej Eco">
+              <button type="button" class="btn-seg is-active" data-curve-mode="heat" aria-pressed="true" data-i18n="settings.curveHeat">Grzanie (U12)</button>
+              <button type="button" class="btn-seg" data-curve-mode="cool" aria-pressed="false" data-i18n="settings.curveCool">Chłodzenie (U11)</button>
+              <button type="button" class="btn-seg" data-curve-mode="hot_water" aria-pressed="false" data-i18n="settings.curveDhw">CWU (U13)</button>
+            </div>
             <span class="badge" id="settings-target-badge">Zadana: —</span>
           </div>
         </div>
         <div class="settings-curves-layout">
-          <div>
-            <div class="chart-box chart-scatter" id="chart-eco-curve" role="img" data-i18n-aria-label="settings.curveAria" aria-label="Wykres krzywej grzewczej Eco U12"></div>
+          <div class="curve-chart-wrap" id="eco-curve-chart-wrap">
+            <div class="curve-chart-status" id="eco-curve-status" hidden></div>
+            <div class="chart-box chart-scatter chart-eco-curve" id="chart-eco-curve" role="img" data-i18n-aria-label="settings.curveAria" aria-label="Wykres krzywej grzewczej Eco U12"></div>
+            <div class="curve-drag-tooltip" id="eco-curve-drag-tooltip" aria-hidden="true" hidden></div>
           </div>
           <div class="settings-curves-tables">
+            <div class="curve-points-panel" id="eco-curve-points-panel" data-curve-mode="heat">
+              <div class="curve-points-header">
+                <span class="curve-points-title" id="eco-curve-points-title" data-i18n="settings.curvePointsTitle">Punkty krzywej (P1–P4)</span>
+                <span class="badge" id="eco-curve-mode-badge" hidden></span>
+              </div>
+              <div class="curve-points-list" id="eco-curve-points-list"></div>
+            </div>
             <div class="table-wrap">
               <table class="data-table settings-table" id="table-settings-setpoints">
                 <thead>
@@ -783,20 +797,6 @@
                     <th data-i18n="settings.colValue">Wartość</th>
                     <th data-i18n="settings.colAddr">Rejestr</th>
                     <th data-i18n="settings.colStatus">Status</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table settings-table" id="table-settings-curves">
-                <thead>
-                  <tr>
-                    <th data-i18n="settings.colCurve">Krzywa</th>
-                    <th>P1</th>
-                    <th>P2</th>
-                    <th>P3</th>
-                    <th>P4</th>
                   </tr>
                 </thead>
                 <tbody></tbody>
