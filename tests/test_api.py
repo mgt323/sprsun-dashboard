@@ -816,6 +816,16 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="control-modal"' in index_res.text
     assert 'id="calibration-modal"' in index_res.text
     assert 'data-tab="settings"' in index_res.text
+    assert 'id="sidebar"' in index_res.text
+    assert 'id="range-popover"' in index_res.text
+    assert 'id="range-dropdown-btn"' in index_res.text
+    assert 'id="settings-lang-group"' in index_res.text
+    assert 'id="settings-theme-group"' in index_res.text
+    assert 'id="settings-model-group"' in index_res.text
+    assert 'id="tz-pill"' not in index_res.text
+    assert 'class="controls-bar"' not in index_res.text
+    kpi_power_section = index_res.text.split('id="kpi-power"', 1)[1].split("</article>", 1)[0]
+    assert 'id="model-group"' in kpi_power_section
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
     vendor_res = client.get("/static/vendor/echarts.min.js")
