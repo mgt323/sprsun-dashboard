@@ -24,6 +24,7 @@ import {
   formatUnit,
   formatYmd,
   getLang,
+  getLocale,
   pluralize,
   setLang,
   t,
@@ -65,6 +66,9 @@ const state = {
   model: "vi",
   telemetryRes: "auto",
   energyBucket: "auto",
+  energyCalMode: "month",
+  energyCalYear: null,
+  energyCalMonth: null,
   dailySigMetric: "total",
   foulingMinSamples: 10,
   snapshotReason: "",
@@ -80,6 +84,7 @@ const state = {
   telemetryCacheKey: null,
   energyCache: null,
   energyProfileCache: null,
+  energyCalendarCache: null,
   foulingCache: null,
   diagnosticsCache: null,
   snapshotsCache: null,
@@ -1100,11 +1105,111 @@ function renderEnergySummaryAndChart(energy) {
   charts.renderEnergy(energy, { tz: state.tz });
 }
 
+function populateEnergyCalMonthSelect() {
+  const sel = $("energy-cal-month-select");
+  if (!sel) return;
+  const current = state.energyCalMonth || new Date().getMonth() + 1;
+  const fmt = new Intl.DateTimeFormat(getLocale(), { month: "long", timeZone: "UTC" });
+  sel.replaceChildren();
+  for (let m = 1; m <= 12; m += 1) {
+    const raw = fmt.format(new Date(Date.UTC(2026, m - 1, 1)));
+    const label = raw.charAt(0).toUpperCase() + raw.slice(1);
+    const opt = document.createElement("option");
+    opt.value = String(m);
+    opt.textContent = label;
+    if (m === current) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  sel.hidden = state.energyCalMode !== "month";
+}
+
+function populateEnergyCalYearSelect(availableYears) {
+  const sel = $("energy-cal-year-select");
+  if (!sel) return;
+  const fallbackYear = state.energyCalYear || new Date().getFullYear();
+  const years =
+    Array.isArray(availableYears) && availableYears.length > 0
+      ? availableYears
+      : [fallbackYear];
+  sel.replaceChildren();
+  for (const y of years) {
+    const opt = document.createElement("option");
+    opt.value = String(y);
+    opt.textContent = String(y);
+    if (y === state.energyCalYear) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function syncEnergyCalControlsUi() {
+  document.querySelectorAll("#energy-cal-mode-group [data-cal-mode]").forEach((btn) => {
+    const active = btn.dataset.calMode === state.energyCalMode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  const monthSel = $("energy-cal-month-select");
+  if (monthSel) monthSel.hidden = state.energyCalMode !== "month";
+}
+
+function renderEnergyCalendarFromCache() {
+  const report = state.energyCalendarCache;
+  syncEnergyCalControlsUi();
+  populateEnergyCalMonthSelect();
+  if (!report) return;
+  populateEnergyCalYearSelect(report.available_years);
+
+  const noteEl = $("energy-cal-note");
+  if (noteEl) {
+    let periodLabel = String(report.year);
+    if (report.mode === "month" && report.month) {
+      const fmt = new Intl.DateTimeFormat(getLocale(), { month: "long", timeZone: "UTC" });
+      const mName = fmt.format(new Date(Date.UTC(report.year, report.month - 1, 1)));
+      periodLabel = `${mName.charAt(0).toUpperCase() + mName.slice(1)} ${report.year}`;
+    }
+    noteEl.textContent = t("energy.calSummary", {
+      period: periodLabel,
+      total: formatUnit(report.total_kwh, 2, "kWh"),
+      temp: formatUnit(report.avg_outdoor_temp_c, 1, "°C"),
+    });
+  }
+  charts.renderEnergyCalendar(report, { tz: state.tz });
+}
+
+async function fetchEnergyCalendar() {
+  const params = {
+    mode: state.energyCalMode,
+    model: state.model,
+    tz: state.tz,
+  };
+  if (state.energyCalYear !== null) params.year = state.energyCalYear;
+  if (state.energyCalMode === "month" && state.energyCalMonth !== null) {
+    params.month = state.energyCalMonth;
+  }
+  try {
+    const report = await api.getEnergyCalendar(params, "energy-calendar");
+    if (!report) return;
+    state.energyCalendarCache = report;
+    state.energyCalYear = report.year;
+    if (report.mode === "month" && report.month !== null) {
+      state.energyCalMonth = report.month;
+    }
+    renderEnergyCalendarFromCache();
+  } catch (err) {
+    if (err instanceof ApiError) {
+      showBanner(
+        () => t("banner.requestFailed", { status: statusLabel(err), detail: err.detail }),
+        { isError: true }
+      );
+    }
+  }
+}
+
 async function fetchEnergyTab() {
   const winParams = buildWindowParams();
   const [energyRes, profileRes] = await Promise.allSettled([
     api.getEnergy({ ...winParams, bucket: state.energyBucket, model: state.model }),
     api.getEnergyTemperatureProfile({ ...winParams, model: state.model }),
+    fetchEnergyCalendar(),
   ]);
 
   const energy = energyRes.status === "fulfilled" ? energyRes.value : null;
@@ -1407,6 +1512,7 @@ async function handleCalibrationSaved(updated) {
   // Invalidate derived caches so updated COP/power constants propagate immediately
   state.energyCache = null;
   state.energyProfileCache = null;
+  state.energyCalendarCache = null;
   state.foulingCache = null;
   state.telemetryCache = null;
   state.lastTelemetryTsMs = null;
@@ -1452,6 +1558,11 @@ function rerenderActiveTabFromCache() {
     }
     if (state.energyProfileCache) {
       renderEnergyProfileCharts(state.energyProfileCache);
+    }
+    if (state.energyCalendarCache) {
+      renderEnergyCalendarFromCache();
+    } else {
+      populateEnergyCalMonthSelect();
     }
   } else if (state.activeTab === "fouling" && state.foulingCache) {
     charts.renderFouling(state.foulingCache, { tz: state.tz });
@@ -1508,6 +1619,7 @@ async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("diagnostics-relays");
   api.abort("energy");
   api.abort("energy-profile");
+  api.abort("energy-calendar");
   api.abort("fouling");
   api.abort("diagnostics");
   api.abort("snapshots");
@@ -1815,6 +1927,30 @@ function bindEvents() {
   $("energy-bucket-select")?.addEventListener("change", (e) => {
     state.energyBucket = e.target.value;
     if (state.activeTab === "energy") loadActiveTab();
+  });
+
+  $("energy-cal-mode-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cal-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.calMode;
+    if (!nextMode || nextMode === state.energyCalMode) return;
+    state.energyCalMode = nextMode;
+    syncEnergyCalControlsUi();
+    fetchEnergyCalendar();
+  });
+
+  $("energy-cal-month-select")?.addEventListener("change", (e) => {
+    const m = Number(e.target.value);
+    if (!Number.isInteger(m) || m < 1 || m > 12) return;
+    state.energyCalMonth = m;
+    fetchEnergyCalendar();
+  });
+
+  $("energy-cal-year-select")?.addEventListener("change", (e) => {
+    const y = Number(e.target.value);
+    if (!Number.isInteger(y) || y < 2020 || y > 2100) return;
+    state.energyCalYear = y;
+    fetchEnergyCalendar();
   });
 
   $("daily-sig-metric-group")?.addEventListener("click", (e) => {

@@ -13,6 +13,7 @@ import {
   formatFoulingBandLabel,
   formatNumber,
   formatUnit,
+  getLocale,
   pluralize,
   t,
   translateFc02Label,
@@ -2266,5 +2267,164 @@ export class DashboardCharts {
     });
 
     this._syncEcoCurveGraphics();
+  }
+
+  renderEnergyCalendar(report, { tz = "UTC" } = {}) {
+    const chart = this._ensure("energyCalendar", "chart-energy-calendar");
+    if (!chart) return;
+    const theme = themeColors();
+    const buckets = report?.buckets || [];
+    const hasAny = buckets.some(
+      (b) => b.total_kwh !== null || b.avg_outdoor_temp_c !== null
+    );
+    if (!report || buckets.length === 0 || !hasAny) {
+      this._setOption(chart, {
+        animation: false,
+        title: {
+          text: t("energy.calEmpty"),
+          left: "center",
+          top: "middle",
+          textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+        },
+        xAxis: { type: "category", show: false, data: [] },
+        yAxis: [{ type: "value", show: false }],
+        series: [],
+      });
+      return;
+    }
+
+    const locale = getLocale();
+    const isYear = report.mode === "year";
+    const monthShortFmt = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+    const monthLongFmt = new Intl.DateTimeFormat(locale, { month: "long", timeZone: "UTC" });
+    const dayFmt = new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone: tz,
+    });
+
+    const labels = buckets.map((b) =>
+      isYear
+        ? monthShortFmt.format(new Date(Date.UTC(report.year, b.index - 1, 1)))
+        : String(b.index)
+    );
+    const kwhData = buckets.map((b) => b.total_kwh);
+    const tempData = buckets.map((b) => b.avg_outdoor_temp_c);
+    const validTemps = tempData.filter((v) => v !== null && v !== undefined);
+    const spansZero =
+      validTemps.length > 0 && Math.min(...validTemps) < 0 && Math.max(...validTemps) > 0;
+    const narrow = chart.getWidth() < 480;
+
+    this._setOption(chart, {
+      animation: false,
+      title: { show: false },
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: theme.tooltipBg,
+        borderColor: theme.tooltipBorder,
+        textStyle: { color: theme.text, fontSize: 12 },
+        formatter: (params) => {
+          if (!Array.isArray(params) || params.length === 0) return "";
+          const idx = params[0].dataIndex;
+          const b = buckets[idx];
+          if (!b) return "";
+          const heading = isYear
+            ? `${monthLongFmt.format(new Date(Date.UTC(report.year, b.index - 1, 1)))} ${report.year}`
+            : dayFmt.format(new Date(Date.parse(b.period_start)));
+          const srcLabel =
+            b.outdoor_temp_source === "open_meteo"
+              ? t("series.tempSourceOm")
+              : b.outdoor_temp_source === "b3_clean"
+                ? t("series.tempSourceB3")
+                : "";
+          const lines = [`<strong>${escapeHtml(heading)}</strong>`];
+          lines.push(
+            `${params[0].marker}${escapeHtml(t("series.totalEnergy"))} (${report.model.toUpperCase()}): <strong>${formatUnit(b.total_kwh, 2, "kWh")}</strong>`
+          );
+          const tempMarker = params[1]?.marker || "";
+          const srcSuffix = srcLabel ? ` <span style="opacity:0.75">(${escapeHtml(srcLabel)})</span>` : "";
+          lines.push(
+            `${tempMarker}${escapeHtml(t("series.avgOutdoor"))}: <strong>${formatUnit(b.avg_outdoor_temp_c, 1, "°C")}</strong>${srcSuffix}`
+          );
+          if (b.sample_count > 0) {
+            lines.push(
+              `${escapeHtml(t("series.ttCoverage"))}: <strong>${formatUnit(b.coverage_pct, 1, "%")}</strong>`
+            );
+          }
+          return lines.join("<br>");
+        },
+      },
+      legend: {
+        right: 10,
+        top: 2,
+        textStyle: { color: theme.muted, fontSize: 11 },
+      },
+      grid: {
+        left: narrow ? 42 : 54,
+        right: narrow ? 42 : 54,
+        top: narrow ? 56 : 48,
+        bottom: 32,
+      },
+      xAxis: {
+        type: "category",
+        data: labels,
+        axisLabel: {
+          color: theme.muted,
+          interval: isYear ? 0 : narrow ? 2 : 0,
+        },
+        splitLine: { show: false },
+      },
+      yAxis: [
+        {
+          type: "value",
+          name: "kWh",
+          min: 0,
+          nameTextStyle: { color: theme.muted, fontSize: 11 },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        {
+          type: "value",
+          name: "°C",
+          nameTextStyle: { color: theme.muted, fontSize: 11 },
+          axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 0)}°` },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          id: "cal-total-kwh",
+          name: t("series.totalEnergy"),
+          type: "bar",
+          barMaxWidth: isYear ? 34 : 20,
+          itemStyle: { color: PALETTE.comp, borderRadius: [4, 4, 0, 0] },
+          data: kwhData,
+        },
+        {
+          id: "cal-avg-outdoor",
+          name: t("series.avgOutdoor"),
+          type: "line",
+          yAxisIndex: 1,
+          smooth: 0.25,
+          connectNulls: false,
+          symbol: "circle",
+          symbolSize: isYear ? 7 : 5,
+          lineStyle: { width: 2.5, color: PALETTE.outlet },
+          itemStyle: { color: PALETTE.outlet },
+          markLine: spansZero
+            ? {
+                silent: true,
+                symbol: "none",
+                lineStyle: { type: "dashed", color: theme.muted, opacity: 0.45 },
+                label: { show: false },
+                data: [{ yAxis: 0 }],
+              }
+            : undefined,
+          data: tempData,
+        },
+      ],
+    });
   }
 }

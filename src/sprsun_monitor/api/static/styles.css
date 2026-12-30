@@ -1856,6 +1856,18 @@ summary:focus-visible {
   gap: var(--gap);
 }
 
+.energy-cal-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.energy-cal-tools select {
+  height: 28px;
+  font-size: 12px;
+}
+
 .energy-scatter-grid .panel-card {
   margin-bottom: 0;
   min-width: 0;

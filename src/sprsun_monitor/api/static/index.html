@@ -492,6 +492,24 @@
         <div class="chart-box chart-tall" id="chart-energy" role="img" data-i18n-aria-label="charts.energyAria" aria-label="Wykres zużycia energii w okresach"></div>
       </div>
 
+      <div class="panel-card" id="energy-calendar-card">
+        <div class="panel-header">
+          <div>
+            <h2 data-i18n="energy.calTitle">Zużycie energii i temp. zewnętrzna</h2>
+            <p class="panel-note" id="energy-cal-note" data-i18n="energy.calNote">Suma dobowa (miesiąc) lub miesięczna (rok) względem średniej temperatury zewnętrznej</p>
+          </div>
+          <div class="panel-tools energy-cal-tools">
+            <div class="control-group control-group-sm" role="group" id="energy-cal-mode-group" data-i18n-aria-label="energy.calModeAria" aria-label="Tryb wykresu kalendarzowego">
+              <button type="button" class="btn-seg is-active" data-cal-mode="month" aria-pressed="true" data-i18n="energy.calModeMonth">Miesiąc</button>
+              <button type="button" class="btn-seg" data-cal-mode="year" aria-pressed="false" data-i18n="energy.calModeYear">Rok</button>
+            </div>
+            <select id="energy-cal-month-select" data-i18n-aria-label="energy.calMonthAria" aria-label="Wybierz miesiąc"></select>
+            <select id="energy-cal-year-select" data-i18n-aria-label="energy.calYearAria" aria-label="Wybierz rok"></select>
+          </div>
+        </div>
+        <div class="chart-box chart-tall" id="chart-energy-calendar" role="img" data-i18n-aria-label="charts.energyCalendarAria" aria-label="Wykres zużycia energii i średniej temperatury zewnętrznej"></div>
+      </div>
+
       <div class="energy-scatter-grid">
         <div class="panel-card">
           <div class="panel-header">

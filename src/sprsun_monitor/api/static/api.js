@@ -169,6 +169,10 @@ export class ApiClient {
     return this.get(slot, "/api/v1/energy/temperature-profile", params);
   }
 
+  getEnergyCalendar(params = {}, slot = "energy-calendar") {
+    return this.get(slot, "/api/v1/energy/calendar", params);
+  }
+
   getFouling(params = {}) {
     return this.get("fouling", "/api/v1/fouling", params);
   }

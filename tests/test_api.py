@@ -39,6 +39,8 @@ from sprsun_monitor.storage.models import (
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
+    EnergyCalendarBucket,
+    EnergyCalendarReport,
     EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
@@ -80,6 +82,7 @@ class FakeReadRepository:
         self.snapshots: list[ConfigSnapshotRow] = []
         self.diagnostics_report: DiagnosticsReport | None = None
         self.energy_profile: EnergyTemperatureProfile | None = None
+        self.energy_calendar: EnergyCalendarReport | None = None
         self.current_weather: WeatherHourlyRow | None = None
         self.weather_result: WeatherQueryResult | None = None
         self.settings_data: SettingsSnapshotData | None = None
@@ -361,6 +364,36 @@ class FakeReadRepository:
             bucket_size="15m",
             active_power=[],
             daily_signature=[],
+        )
+
+    def query_energy_calendar(
+        self,
+        *,
+        mode: Literal["month", "year"],
+        year: int,
+        month: int | None = None,
+        model: Literal["vi", "direct"] | None = None,
+        tz: str,
+        now_utc: datetime | None = None,
+    ) -> EnergyCalendarReport:
+        self._check()
+        self.last_calls["energy_calendar"] = (mode, year, month, model, tz, now_utc)
+        if self.energy_calendar is not None:
+            return self.energy_calendar
+        slot_count = 12 if mode == "year" else 31
+        return EnergyCalendarReport(
+            mode=mode,
+            year=year,
+            month=month,
+            tz=tz,
+            model=model or self.calibration.default_comp_model,
+            available_years=[year],
+            total_kwh=0.0,
+            avg_outdoor_temp_c=None,
+            buckets=[
+                EnergyCalendarBucket(index=i, period_start=NOW_UTC)
+                for i in range(1, slot_count + 1)
+            ],
         )
 
 
@@ -826,6 +859,11 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="eco-curve-points-list"' in index_res.text
     assert 'id="eco-curve-drag-tooltip"' in index_res.text
     assert 'id="table-settings-curves"' not in index_res.text
+    assert 'id="energy-calendar-card"' in index_res.text
+    assert 'id="energy-cal-mode-group"' in index_res.text
+    assert 'id="energy-cal-month-select"' in index_res.text
+    assert 'id="energy-cal-year-select"' in index_res.text
+    assert 'id="chart-energy-calendar"' in index_res.text
     assert 'id="tz-pill"' not in index_res.text
     assert 'class="controls-bar"' not in index_res.text
     kpi_hydraulics = index_res.text.split('id="kpi-hydraulics"', 1)[1].split("</article>", 1)[0]
@@ -1287,3 +1325,28 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert "(word 1/2)" in enriched[0].name
     assert enriched[1].key == "antilegionella_temp_setpoint"
     assert "(word 2/2)" in enriched[1].name
+
+
+def test_energy_calendar_endpoint_month_and_year_modes(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Default month mode resolves current local year/month from NOW_UTC (2026-12)
+    res_default = client.get("/api/v1/energy/calendar")
+    assert res_default.status_code == 200
+    assert repo.last_calls["energy_calendar"][:3] == ("month", 2026, 12)
+
+    # Explicit November 2026 + model=direct
+    res_month = client.get("/api/v1/energy/calendar?mode=month&year=2026&month=11&model=direct")
+    assert res_month.status_code == 200
+    assert repo.last_calls["energy_calendar"][:4] == ("month", 2026, 11, "direct")
+
+    # Year mode drops month even if passed
+    res_year = client.get("/api/v1/energy/calendar?mode=year&year=2026&month=11")
+    assert res_year.status_code == 200
+    assert repo.last_calls["energy_calendar"][:3] == ("year", 2026, None)
+    assert len(res_year.json()["buckets"]) == 12
+
+    # Invalid month -> 422
+    assert client.get("/api/v1/energy/calendar?mode=month&year=2026&month=13").status_code == 422
