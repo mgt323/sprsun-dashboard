@@ -31,30 +31,44 @@ const NON_TERMINAL = new Set(["queued", "executing"]);
 const ENUM_TRANSLATIONS = {
   work_mode: {
     pl: {
+      0: "Chłodzenie",
       1: "Grzanie",
-      4: "Auto / Przełączanie temp. zewn.",
+      2: "CWU",
+      3: "CWU + Chłodzenie",
+      4: "CWU + Grzanie",
     },
     en: {
+      0: "Cooling",
       1: "Heating",
-      4: "Auto / AmbTemp Switch",
+      2: "Hot Water",
+      3: "Hot Water + Cool",
+      4: "Hot Water + Heat",
     },
   },
   pump_work_mode: {
     pl: {
       0: "Normalny",
-      1: "Interwał / Żądanie [?]",
+      1: "Na żądanie",
+      2: "Interwałowy",
     },
     en: {
       0: "Normal",
-      1: "Interval / Demand [?]",
+      1: "Demand",
+      2: "Interval",
     },
   },
   fan_mode: {
     pl: {
+      0: "Dzienny",
+      1: "Nocny",
       2: "EcoMode",
+      3: "Ciśnieniowy",
     },
     en: {
+      0: "Daytime",
+      1: "Night",
       2: "EcoMode",
+      3: "Pressure",
     },
   },
 };
@@ -87,15 +101,37 @@ function clearEl(el) {
 }
 
 function isEditableParam(param) {
-  return Boolean(
-    param &&
-      param.write_candidate === true &&
-      param.write_policy &&
-      param.write_policy.enabled === true &&
-      param.value !== null &&
-      param.value !== undefined &&
-      (param.data_type === "bool" || param.data_type === "int16" || param.data_type === "uint16")
-  );
+  if (!param || param.write_candidate !== true || !param.write_policy || param.write_policy.enabled !== true) {
+    return false;
+  }
+  if (param.value === null || param.value === undefined) {
+    return false;
+  }
+  if (param.data_type === "bool" || param.data_type === "int16" || param.data_type === "uint16") {
+    return true;
+  }
+  if (
+    param.data_type === "enum" &&
+    Array.isArray(param.write_policy.allowed_values) &&
+    param.write_policy.allowed_values.length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function formatEnumOption(param, code) {
+  const lang = getLang();
+  const numCode = Number(code);
+  const localMap = ENUM_TRANSLATIONS[param?.key]?.[lang];
+  if (localMap && localMap[numCode]) {
+    return `${localMap[numCode]} (${numCode})`;
+  }
+  const serverLabel = param?.enum_values?.[numCode] ?? param?.enum_values?.[String(numCode)];
+  if (serverLabel) {
+    return `${serverLabel} (${numCode})`;
+  }
+  return t("settings.enumUnknown", { code: numCode });
 }
 
 function verificationBadge(status) {
@@ -153,10 +189,13 @@ function formatParamValue(item) {
   return item.unit ? `${item.value} ${item.unit}` : String(item.value);
 }
 
-function formatPreviewValue(val, unit, dataType = null) {
+function formatPreviewValue(val, unit, dataType = null, param = null) {
   if (val === null || val === undefined) return "—";
   if (dataType === "bool" || typeof val === "boolean") {
     return val ? t("actuators.on") : t("actuators.off");
+  }
+  if (dataType === "enum") {
+    return formatEnumOption(param, Number(val));
   }
   if (typeof val === "number") {
     const formatted = formatAxisNumber(val, 2, getLang());
@@ -280,6 +319,7 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
   let expandedCommandIds = new Set();
   let commandDetailsCache = new Map();
 
+  let activeCurveMode = "heat";
   let editMode = false;
   /** @type {Map<string, { param: any, value: boolean | number }>} */
   const baselines = new Map();
@@ -454,7 +494,6 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
           onSettingsRefreshed?.(settingsData);
         }
         renderAllSettings();
-        charts?.renderEcoCurve(settingsData?.groups?.curves_setpoints, { tz: getTz() });
       });
 
       const saveBtn = document.createElement("button");
@@ -526,18 +565,26 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
     strip.append(ksPill, pollerPill, pendingBadge, liveBudget, dryBudget);
   }
 
-  function applyFieldVisualState(containerEl, key, inputEl, errEl) {
-    const base = baselines.get(key);
+  function applyFieldVisualState(containerEl, key, inputEl, errEl, cellKeys = null) {
+    const keysToCheck = cellKeys && cellKeys.length > 0 ? cellKeys : [key];
+    let anyInvalid = false;
+    let anyDirty = false;
+    for (const k of keysToCheck) {
+      const b = baselines.get(k);
+      const dk = drafts.get(k);
+      if (dk && !dk.valid) anyInvalid = true;
+      else if (dk && dk.valid && b && !valuesEqual(dk.value, b.value)) anyDirty = true;
+    }
+    containerEl.classList.toggle("is-dirty", anyDirty && !anyInvalid);
+    containerEl.classList.toggle("is-invalid", anyInvalid);
+
     const d = drafts.get(key);
-    const isInvalid = Boolean(d && !d.valid);
-    const isDirty = Boolean(d && d.valid && base && !valuesEqual(d.value, base.value));
-    containerEl.classList.toggle("is-dirty", isDirty && !isInvalid);
-    containerEl.classList.toggle("is-invalid", isInvalid);
+    const selfInvalid = Boolean(d && !d.valid);
     if (inputEl) {
-      inputEl.setAttribute("aria-invalid", isInvalid ? "true" : "false");
+      inputEl.setAttribute("aria-invalid", selfInvalid ? "true" : "false");
     }
     if (errEl) {
-      if (isInvalid && d?.errorKey) {
+      if (selfInvalid && d?.errorKey) {
         errEl.textContent = t(d.errorKey, d.errorVars);
         errEl.hidden = false;
       } else {
@@ -547,9 +594,53 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
     }
   }
 
-  function buildControlWidget(param, containerEl, { compact = false, showUnit = true } = {}) {
+  function buildControlWidget(param, containerEl, { compact = false, showUnit = true, cellKeys = null, onValidChange = null } = {}) {
     const base = baselines.get(param.key);
     const existingDraft = drafts.get(param.key);
+
+    if (param.data_type === "enum") {
+      const select = document.createElement("select");
+      select.className = "ctrl-select";
+      select.dataset.regKey = param.key;
+      select.setAttribute("aria-label", paramDisplayName(param.key, param.name));
+      const allowed = Array.isArray(param.write_policy?.allowed_values)
+        ? param.write_policy.allowed_values.map((v) => Number(v))
+        : [];
+      const currentVal = Number(base?.value ?? param.value);
+      if (Number.isFinite(currentVal) && !allowed.includes(currentVal)) {
+        const optCur = document.createElement("option");
+        optCur.value = String(currentVal);
+        optCur.textContent = formatEnumOption(param, currentVal);
+        optCur.disabled = true;
+        select.appendChild(optCur);
+      }
+      for (const code of allowed) {
+        const opt = document.createElement("option");
+        opt.value = String(code);
+        opt.textContent = formatEnumOption(param, code);
+        select.appendChild(opt);
+      }
+      const selectedVal = existingDraft ? Number(existingDraft.value) : currentVal;
+      select.value = String(selectedVal);
+      select.addEventListener("change", () => {
+        const nextVal = Number(select.value);
+        if (base && valuesEqual(nextVal, base.value)) {
+          drafts.delete(param.key);
+        } else {
+          drafts.set(param.key, {
+            rawText: String(nextVal),
+            value: nextVal,
+            valid: true,
+            errorKey: null,
+            errorVars: null,
+          });
+        }
+        applyFieldVisualState(containerEl, param.key, select, null, cellKeys);
+        updateSaveButtonOnly();
+      });
+      applyFieldVisualState(containerEl, param.key, select, null, cellKeys);
+      return select;
+    }
 
     if (param.data_type === "bool") {
       const label = document.createElement("label");
@@ -586,12 +677,12 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
             errorVars: null,
           });
         }
-        applyFieldVisualState(containerEl, param.key, input, null);
+        applyFieldVisualState(containerEl, param.key, input, null, cellKeys);
         updateSaveButtonOnly();
       });
 
       label.append(input, track, text);
-      applyFieldVisualState(containerEl, param.key, input, null);
+      applyFieldVisualState(containerEl, param.key, input, null, cellKeys);
       return label;
     }
 
@@ -641,8 +732,11 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
           errorVars: result.errorVars,
         });
       }
-      applyFieldVisualState(containerEl, param.key, input, errEl);
+      applyFieldVisualState(containerEl, param.key, input, errEl, cellKeys);
       updateSaveButtonOnly();
+      if (result.valid) {
+        onValidChange?.(param.key, result.value);
+      }
     });
 
     rowWrap.appendChild(input);
@@ -654,7 +748,7 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
     }
 
     wrap.append(rowWrap, errEl);
-    applyFieldVisualState(containerEl, param.key, input, errEl);
+    applyFieldVisualState(containerEl, param.key, input, errEl, cellKeys);
     return wrap;
   }
 
@@ -713,69 +807,302 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
     }
   }
 
-  function renderCurveTableInteractive(tableId, curves) {
-    const tbody = document.getElementById(tableId)?.querySelector("tbody");
-    if (!tbody) return;
-    clearEl(tbody);
+  function getCurveModePoints(mode) {
+    const rawPts = settingsData?.groups?.curves_setpoints?.[mode] || [];
+    const out = [];
+    for (let i = 0; i < 4; i += 1) {
+      const pt = rawPts[i] || {};
+      const xParam = pt.x_param || null;
+      const yParam = pt.y_param || null;
+      const canEditX = editMode && isEditableParam(xParam) && baselines.has(xParam.key);
+      const canEditY = editMode && isEditableParam(yParam) && baselines.has(yParam.key);
+      const xDraft = xParam ? drafts.get(xParam.key) : null;
+      const yDraft = yParam ? drafts.get(yParam.key) : null;
+      const xVal = xDraft && xDraft.valid ? Number(xDraft.value) : pt.x_c;
+      const yVal = yDraft && yDraft.valid ? Number(yDraft.value) : pt.y_c;
+      const wpX = xParam?.write_policy || {};
+      const wpY = yParam?.write_policy || {};
+      out.push({
+        index: i + 1,
+        x: xVal !== null && xVal !== undefined ? Number(xVal) : null,
+        y: yVal !== null && yVal !== undefined ? Number(yVal) : null,
+        xParam,
+        yParam,
+        canEditX,
+        canEditY,
+        xMin: wpX.min_value ?? -30,
+        xMax: wpX.max_value ?? 45,
+        xStep: wpX.step ?? 0.1,
+        yMin: wpY.min_value ?? 5,
+        yMax: wpY.max_value ?? 60,
+        yStep: wpY.step ?? 0.1,
+        verificationStatus: xParam?.verification_status || yParam?.verification_status || "panel_matched",
+      });
+    }
+    return out;
+  }
 
-    const rows = [
-      { key: "settings.curveHeat", points: curves?.heat || [] },
-      { key: "settings.curveCool", points: curves?.cool || [] },
-      { key: "settings.curveDhw", points: curves?.hot_water || [] },
-    ];
+  function shouldShowLivePointForMode(mode) {
+    const wm = (settingsData?.groups?.power_mode || []).find((p) => p.key === "work_mode");
+    const code = wm && wm.value !== null && wm.value !== undefined ? Number(wm.value) : null;
+    if (code === 0 || code === 3) return mode === "cool";
+    if (code === 2) return mode === "hot_water";
+    return mode === "heat";
+  }
 
-    for (const row of rows) {
-      const tr = document.createElement("tr");
-      const tdLabel = document.createElement("td");
-      tdLabel.textContent = t(row.key);
-      tr.appendChild(tdLabel);
+  function handleCurveDragHighlight(pointIdx) {
+    document.querySelectorAll("#eco-curve-points-list .curve-point-row").forEach((row) => {
+      const idx = Number(row.dataset.pointIdx);
+      row.classList.toggle("is-dragging", pointIdx !== null && idx === pointIdx);
+    });
+  }
 
-      let rowHasEditable = false;
-      for (let i = 0; i < 4; i += 1) {
-        const pt = row.points[i];
-        const td = document.createElement("td");
-        td.className = "setting-val";
-        const yParam = pt?.y_param;
-        const canEditY = editMode && isEditableParam(yParam) && baselines.has(yParam.key);
+  function applyCurveDraftFromDrag(param, nextVal, rowEl, cellKeys) {
+    if (!param) return;
+    const base = baselines.get(param.key);
+    const stepVal = param.write_policy?.step ?? 0.1;
+    const decimals = stepDecimals(stepVal);
+    const normalized = stepVal === 1 ? Math.round(nextVal) : Number(Number(nextVal).toFixed(decimals));
+    const rawText = String(normalized);
 
-        if (canEditY) {
-          rowHasEditable = true;
-          const wrap = document.createElement("div");
-          wrap.className = "inline-curve-edit";
-          const xText = document.createElement("span");
-          xText.textContent =
-            pt.x_c !== null && pt.x_c !== undefined ? `${formatNumber(pt.x_c, 1)}° →` : "— →";
-          wrap.append(xText, buildControlWidget(yParam, td, { compact: true, showUnit: false }));
-          td.appendChild(wrap);
-        } else if (!pt || pt.x_c === null || pt.x_c === undefined || pt.y_c === null || pt.y_c === undefined) {
-          td.textContent = "—";
-        } else {
-          td.textContent = `${formatNumber(pt.x_c, 1)}° → ${formatNumber(pt.y_c, 1)}°`;
-        }
-        tr.appendChild(td);
-      }
-      if (editMode && !rowHasEditable) {
-        tr.classList.add("is-ro-muted");
-      }
-      tbody.appendChild(tr);
+    if (base && valuesEqual(normalized, base.value)) {
+      drafts.delete(param.key);
+    } else {
+      drafts.set(param.key, {
+        rawText,
+        value: normalized,
+        valid: true,
+        errorKey: null,
+        errorVars: null,
+      });
+    }
+
+    const inputEl = rowEl?.querySelector(`input[data-reg-key="${param.key}"]`);
+    if (inputEl && inputEl.value !== rawText) {
+      inputEl.value = rawText;
+    }
+    const errEl = inputEl?.closest("div")?.parentElement?.querySelector(".field-err") || null;
+    if (rowEl) {
+      applyFieldVisualState(rowEl, param.key, inputEl, errEl, cellKeys);
     }
   }
 
-  function renderTimerCell(td, dayObj, hourParamKey, timeText, minVal) {
+  function handleCurvePointDrag(pointIdx, nextX, nextY) {
+    const rawPts = settingsData?.groups?.curves_setpoints?.[activeCurveMode] || [];
+    const pt = rawPts[pointIdx];
+    if (!pt) return;
+    const xParam = pt.x_param;
+    const yParam = pt.y_param;
+    const canEditX = editMode && isEditableParam(xParam) && baselines.has(xParam.key);
+    const canEditY = editMode && isEditableParam(yParam) && baselines.has(yParam.key);
+    const cellKeys = [
+      canEditX ? xParam.key : null,
+      canEditY ? yParam.key : null,
+    ].filter(Boolean);
+    const rowEl = document.querySelector(
+      `#eco-curve-points-list .curve-point-row[data-point-idx="${pointIdx}"]`
+    );
+
+    if (canEditX) applyCurveDraftFromDrag(xParam, nextX, rowEl, cellKeys);
+    if (canEditY) applyCurveDraftFromDrag(yParam, nextY, rowEl, cellKeys);
+    updateSaveButtonOnly();
+  }
+
+  function renderActiveCurveChart({ preserveBounds = false } = {}) {
+    const curves = settingsData?.groups?.curves_setpoints;
+    const points = getCurveModePoints(activeCurveMode);
+
+    const statusEl = document.getElementById("eco-curve-status");
+    const modeBadge = document.getElementById("eco-curve-mode-badge");
+    const editableAxes = points.reduce(
+      (sum, p) => sum + (p.canEditX ? 1 : 0) + (p.canEditY ? 1 : 0),
+      0
+    );
+
+    if (statusEl) {
+      if (!editMode || !settingsData?.has_snapshot) {
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+        statusEl.className = "curve-chart-status";
+      } else if (editableAxes === 0) {
+        statusEl.hidden = false;
+        statusEl.className = "curve-chart-status is-readonly";
+        statusEl.textContent = t("settings.curveReadOnlyMode");
+      } else if (editableAxes < 8) {
+        statusEl.hidden = false;
+        statusEl.className = "curve-chart-status is-partial";
+        statusEl.textContent = t("settings.curvePartialHint");
+      } else {
+        statusEl.hidden = false;
+        statusEl.className = "curve-chart-status is-editable";
+        statusEl.textContent = t("settings.curveDragHint");
+      }
+    }
+
+    if (modeBadge) {
+      if (!editMode) {
+        modeBadge.hidden = true;
+      } else if (editableAxes === 0) {
+        modeBadge.hidden = false;
+        modeBadge.className = "badge badge-warn";
+        modeBadge.textContent = t("settings.curveReadOnlyMode");
+      } else {
+        modeBadge.hidden = true;
+      }
+    }
+
+    charts?.renderEcoCurve(curves, {
+      tz: getTz(),
+      mode: activeCurveMode,
+      points,
+      editMode,
+      showLivePoint: shouldShowLivePointForMode(activeCurveMode),
+      preserveBounds,
+      onPointDrag: handleCurvePointDrag,
+      onDragStateChange: handleCurveDragHighlight,
+    });
+  }
+
+  function renderCurvePointsList() {
+    const panel = document.getElementById("eco-curve-points-panel");
+    const list = document.getElementById("eco-curve-points-list");
+    if (panel) panel.dataset.curveMode = activeCurveMode;
+
+    document.querySelectorAll("#eco-curve-mode-group [data-curve-mode]").forEach((btn) => {
+      const active = btn.dataset.curveMode === activeCurveMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+
+    if (!list) return;
+    clearEl(list);
+
+    const points = getCurveModePoints(activeCurveMode);
+    for (let i = 0; i < points.length; i += 1) {
+      const pt = points[i];
+      const row = document.createElement("div");
+      row.className = "curve-point-row";
+      row.dataset.pointIdx = String(i);
+
+      const cellKeys = [
+        pt.canEditX ? pt.xParam.key : null,
+        pt.canEditY ? pt.yParam.key : null,
+      ].filter(Boolean);
+
+      if (editMode && !pt.canEditX && !pt.canEditY) {
+        row.classList.add("is-ro-muted");
+      }
+
+      const badge = document.createElement("span");
+      badge.className = "curve-point-badge";
+      badge.textContent = `P${pt.index}`;
+      badge.title = t("settings.curvePointLabel", { n: pt.index });
+
+      const fields = document.createElement("div");
+      fields.className = "curve-point-fields";
+
+      // X field (Outdoor temp B3)
+      const xGroup = document.createElement("div");
+      xGroup.className = "curve-field-group";
+      const xLbl = document.createElement("span");
+      xLbl.className = "curve-field-label";
+      xLbl.textContent = t("settings.curveOutdoorShort");
+      if (pt.canEditX) {
+        xGroup.append(
+          xLbl,
+          buildControlWidget(pt.xParam, row, {
+            compact: true,
+            showUnit: true,
+            cellKeys,
+            onValidChange: () => renderActiveCurveChart({ preserveBounds: false }),
+          })
+        );
+      } else {
+        const xVal = document.createElement("span");
+        xVal.className = "curve-field-value";
+        xVal.textContent = pt.x !== null ? formatUnit(pt.x, 1, "°C") : "—";
+        xGroup.append(xLbl, xVal);
+      }
+
+      const arrow = document.createElement("span");
+      arrow.className = "curve-field-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "→";
+
+      // Y field (Target temp)
+      const yGroup = document.createElement("div");
+      yGroup.className = "curve-field-group";
+      const yLbl = document.createElement("span");
+      yLbl.className = "curve-field-label";
+      yLbl.textContent = t("settings.curveTargetShort");
+      if (pt.canEditY) {
+        yGroup.append(
+          yLbl,
+          buildControlWidget(pt.yParam, row, {
+            compact: true,
+            showUnit: true,
+            cellKeys,
+            onValidChange: () => renderActiveCurveChart({ preserveBounds: false }),
+          })
+        );
+      } else {
+        const yVal = document.createElement("span");
+        yVal.className = "curve-field-value";
+        yVal.textContent = pt.y !== null ? formatUnit(pt.y, 1, "°C") : "—";
+        yGroup.append(yLbl, yVal);
+      }
+
+      fields.append(xGroup, arrow, yGroup);
+      row.append(badge, fields);
+
+      if (editMode) {
+        if (!pt.canEditX && !pt.canEditY) {
+          const roIcon = document.createElement("span");
+          roIcon.className = "curve-ro-pill";
+          roIcon.title = t("settings.curvePointReadOnly");
+          roIcon.textContent = "RO";
+          row.appendChild(roIcon);
+        } else if (!pt.canEditX && pt.canEditY) {
+          const yIcon = document.createElement("span");
+          yIcon.className = "curve-ro-pill is-partial";
+          yIcon.title = t("settings.curvePointVerticalOnly");
+          yIcon.textContent = "Y↕";
+          row.appendChild(yIcon);
+        }
+      }
+
+      list.appendChild(row);
+    }
+  }
+
+  function renderTimerCell(td, dayObj, hourParamKey, minParamKey, timeText, hourVal, minVal) {
     const hourParam = dayObj?.[hourParamKey];
-    const canEdit = editMode && isEditableParam(hourParam) && baselines.has(hourParam.key);
+    const minParam = dayObj?.[minParamKey];
+    const canEditH = editMode && isEditableParam(hourParam) && baselines.has(hourParam.key);
+    const canEditM = editMode && isEditableParam(minParam) && baselines.has(minParam.key);
     td.className = "setting-val";
-    if (!canEdit) {
+    if (!canEditH && !canEditM) {
       td.textContent = timeText || "—";
       return false;
     }
+    const cellKeys = [
+      canEditH ? hourParam.key : null,
+      canEditM ? minParam.key : null,
+    ].filter(Boolean);
     const wrap = document.createElement("div");
     wrap.className = "inline-timer-edit";
-    const minStr = minVal !== null && minVal !== undefined ? String(minVal).padStart(2, "0") : "00";
-    const suffix = document.createElement("span");
-    suffix.className = "ctrl-unit";
-    suffix.textContent = `:${minStr}`;
-    wrap.append(buildControlWidget(hourParam, td, { compact: true, showUnit: false }), suffix);
+    const hStr = hourVal !== null && hourVal !== undefined ? String(hourVal).padStart(2, "0") : "--";
+    const mStr = minVal !== null && minVal !== undefined ? String(minVal).padStart(2, "0") : "00";
+    const hPart = canEditH
+      ? buildControlWidget(hourParam, td, { compact: true, showUnit: false, cellKeys })
+      : Object.assign(document.createElement("span"), { className: "ctrl-unit", textContent: hStr });
+    const sep = document.createElement("span");
+    sep.className = "ctrl-unit";
+    sep.textContent = ":";
+    const mPart = canEditM
+      ? buildControlWidget(minParam, td, { compact: true, showUnit: false, cellKeys })
+      : Object.assign(document.createElement("span"), { className: "ctrl-unit", textContent: mStr });
+    wrap.append(hPart, sep, mPart);
     td.appendChild(wrap);
     return true;
   }
@@ -799,10 +1126,10 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
       const tdT2On = document.createElement("td");
       const tdT2Off = document.createElement("td");
 
-      const e1 = renderTimerCell(tdT1On, t1, "on_hour_param", t1?.on_time, t1?.on_min);
-      const e2 = renderTimerCell(tdT1Off, t1, "off_hour_param", t1?.off_time, t1?.off_min);
-      const e3 = renderTimerCell(tdT2On, t2, "on_hour_param", t2?.on_time, t2?.on_min);
-      const e4 = renderTimerCell(tdT2Off, t2, "off_hour_param", t2?.off_time, t2?.off_min);
+      const e1 = renderTimerCell(tdT1On, t1, "on_hour_param", "on_min_param", t1?.on_time, t1?.on_hour, t1?.on_min);
+      const e2 = renderTimerCell(tdT1Off, t1, "off_hour_param", "off_min_param", t1?.off_time, t1?.off_hour, t1?.off_min);
+      const e3 = renderTimerCell(tdT2On, t2, "on_hour_param", "on_min_param", t2?.on_time, t2?.on_hour, t2?.on_min);
+      const e4 = renderTimerCell(tdT2Off, t2, "off_hour_param", "off_min_param", t2?.off_time, t2?.off_hour, t2?.off_min);
 
       if (editMode && !(e1 || e2 || e3 || e4)) {
         tr.classList.add("is-ro-muted");
@@ -909,7 +1236,8 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
 
     renderParamTableInteractive("table-settings-power", g.power_mode);
     renderParamTableInteractive("table-settings-setpoints", curves.params);
-    renderCurveTableInteractive("table-settings-curves", curves);
+    renderCurvePointsList();
+    renderActiveCurveChart({ preserveBounds: false });
     renderParamTableInteractive("table-settings-pid", g.hysteresis_pid);
     renderParamTableInteractive("table-settings-pump", g.pump_hydraulics);
     renderParamTableInteractive("table-settings-defrost", g.defrost_heaters);
@@ -1111,7 +1439,6 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
       settingsData = settingsRes.value;
       pendingSettingsData = null;
       onSettingsRefreshed?.(settingsData);
-      charts?.renderEcoCurve(settingsData.groups?.curves_setpoints, { tz: getTz() });
     }
   }
 
@@ -1342,8 +1669,8 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
       const tdDiff = document.createElement("td");
       tdDiff.className = "setting-val";
       if (item.preview) {
-        const curTxt = formatPreviewValue(item.preview.current_value, item.preview.unit, item.param?.data_type);
-        const tgtTxt = formatPreviewValue(item.preview.target_value, item.preview.unit, item.param?.data_type);
+        const curTxt = formatPreviewValue(item.preview.current_value, item.preview.unit, item.param?.data_type, item.param);
+        const tgtTxt = formatPreviewValue(item.preview.target_value, item.preview.unit, item.param?.data_type, item.param);
         const mainLine = document.createElement("div");
         mainLine.textContent = `${curTxt} → ${tgtTxt}`;
         const rawLine = document.createElement("span");
@@ -1351,8 +1678,8 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
         rawLine.textContent = `raw: ${formatRaw(item.preview.current_raw)} → ${formatRaw(item.preview.target_raw)}`;
         tdDiff.append(mainLine, rawLine);
       } else {
-        const curTxt = formatPreviewValue(item.baselineValue, item.param?.unit, item.param?.data_type);
-        const tgtTxt = formatPreviewValue(item.targetValue, item.param?.unit, item.param?.data_type);
+        const curTxt = formatPreviewValue(item.baselineValue, item.param?.unit, item.param?.data_type, item.param);
+        const tgtTxt = formatPreviewValue(item.targetValue, item.param?.unit, item.param?.data_type, item.param);
         tdDiff.textContent = `${curTxt} → ${tgtTxt}`;
       }
 
@@ -1764,7 +2091,13 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
     renderAuditDrawer();
   }
 
-  // Bind audit drawer static controls once
+  // Bind audit drawer static controls once (and auto-refresh when opened)
+  const auditDrawer = document.getElementById("settings-audit-drawer");
+  auditDrawer?.addEventListener("toggle", () => {
+    if (auditDrawer.open) {
+      refreshQueueAndAudit();
+    }
+  });
   document.getElementById("audit-tab-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-audit-tab]");
     if (!btn) return;
@@ -1773,6 +2106,15 @@ export function createSettingsController({ api, charts, getTz, onSettingsRefresh
   });
   document.getElementById("btn-audit-refresh")?.addEventListener("click", () => {
     refreshQueueAndAudit();
+  });
+  document.getElementById("eco-curve-mode-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-curve-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.curveMode;
+    if (!nextMode || nextMode === activeCurveMode) return;
+    activeCurveMode = nextMode;
+    renderCurvePointsList();
+    renderActiveCurveChart({ preserveBounds: false });
   });
 
   return {

@@ -468,7 +468,14 @@ const REGISTER_LABELS = {
     antilegionella_end_hour: "Godzina końca AntiLegionella",
     timezone_onoff_enable: "Harmonogram ON/OFF (strefy)",
     timezone_setpoint_enable: "Harmonogram nastaw (strefy)",
+    eco_heat_x1_temp: "Krzywa grzania P1 (zewn.)",
+    eco_heat_x2_temp: "Krzywa grzania P2 (zewn.)",
+    eco_heat_x3_temp: "Krzywa grzania P3 (zewn.)",
+    eco_heat_x4_temp: "Krzywa grzania P4 (zewn.)",
     eco_heat_y1_temp: "Krzywa grzania P1 (zadana)",
+    eco_heat_y2_temp: "Krzywa grzania P2 (zadana)",
+    eco_heat_y3_temp: "Krzywa grzania P3 (zadana)",
+    eco_heat_y4_temp: "Krzywa grzania P4 (zadana)",
     eco_hot_water_y4_temp: "Krzywa CWU P4 (zadana)",
     timer1_tue_on_hour: "TIMER1 Wt ON (godz.)",
     timer2_mon_on_hour: "TIMER2 Pn ON (godz.)",
@@ -546,7 +553,14 @@ const REGISTER_LABELS = {
     antilegionella_end_hour: "AntiLegionella End Hour",
     timezone_onoff_enable: "Timezone ON/OFF Schedule",
     timezone_setpoint_enable: "Timezone Setpoint Schedule",
+    eco_heat_x1_temp: "Eco Heat Curve P1 (outdoor)",
+    eco_heat_x2_temp: "Eco Heat Curve P2 (outdoor)",
+    eco_heat_x3_temp: "Eco Heat Curve P3 (outdoor)",
+    eco_heat_x4_temp: "Eco Heat Curve P4 (outdoor)",
     eco_heat_y1_temp: "Eco Heat Curve P1 (target)",
+    eco_heat_y2_temp: "Eco Heat Curve P2 (target)",
+    eco_heat_y3_temp: "Eco Heat Curve P3 (target)",
+    eco_heat_y4_temp: "Eco Heat Curve P4 (target)",
     eco_hot_water_y4_temp: "Eco DHW Curve P4 (target)",
     timer1_tue_on_hour: "TIMER1 Tue ON (hour)",
     timer2_mon_on_hour: "TIMER2 Mon ON (hour)",
@@ -561,9 +575,26 @@ const REGISTER_LABELS = {
   },
 };
 
+const TIMER_DAY_LABELS = {
+  pl: { mon: "Pn", tue: "Wt", wed: "Śr", thu: "Cz", fri: "Pt", sat: "So", sun: "Nd" },
+  en: { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" },
+};
+
+const TIMER_KEY_RE = /^(timer[12])_(mon|tue|wed|thu|fri|sat|sun)_(on|off)_(hour|min)$/;
+
 export function translateRegisterLabel(key, meta = null, fallback = "", lang = currentLang) {
   const dict = REGISTER_LABELS[lang] || REGISTER_LABELS.pl;
-  const base = (key && dict[key]) || meta?.name || fallback || key || "—";
+  let base = key && dict[key];
+  if (!base && key) {
+    const match = TIMER_KEY_RE.exec(key);
+    if (match) {
+      const [, timer, day, edge, unit] = match;
+      const dayLabel = (TIMER_DAY_LABELS[lang] || TIMER_DAY_LABELS.pl)[day] || day;
+      const unitLabel = unit === "hour" ? (lang === "pl" ? "godz." : "hour") : "min";
+      base = `${timer.toUpperCase()} ${dayLabel} ${edge.toUpperCase()} (${unitLabel})`;
+    }
+  }
+  base = base || meta?.name || fallback || key || "—";
   if (meta && meta.verified === false && !String(base).includes("[?]")) {
     return `${base} [?]`;
   }
@@ -618,6 +649,20 @@ const MESSAGES = {
   pl: {
     "doc.title": "Monitor pompy ciepła Sprsun",
     "controls.lightTheme": "Jasny motyw",
+    "controls.darkTheme": "Ciemny motyw",
+    "controls.themeLabel": "Motyw",
+    "controls.themeDark": "Ciemny",
+    "controls.themeLight": "Jasny",
+    "controls.resumeTitle": "Wznów automatyczne odświeżanie co 25 s",
+    "controls.customShort": "Własny",
+    "controls.rangeMenuAria": "Wybierz zakres czasu",
+    "controls.sidebarExpand": "Rozwiń pasek boczny",
+    "controls.sidebarCollapse": "Zwiń pasek boczny",
+    "controls.sidebarAria": "Nawigacja główna",
+    "status.ageTitleWithTz": "Wiek ostatniej próbki telemetrii · Strefa: {tz}",
+    "settings.groupInterface": "Wygląd i interfejs",
+    "settings.groupInterfaceNote": "Język, motyw, domyślny model mocy w sesji oraz strefa czasowa wyświetlania",
+    "settings.tzDisplayLabel": "Strefa czasowa",
     "cop.title": "Sprawność",
     "cop.estimate": "szac.",
     "cop.system": "COP układu",
@@ -633,6 +678,7 @@ const MESSAGES = {
     "charts.deltaTAria": "Wykres ΔT hydraulicznego w czasie",
     "charts.powerAria": "Wykres mocy i obrotów sprężarki",
     "charts.energyAria": "Wykres zużycia energii w okresach",
+    "charts.energyCalendarAria": "Wykres zużycia energii i średniej temperatury zewnętrznej",
     "charts.activePowerAria": "Wykres mocy względem temperatury zewnętrznej",
     "charts.dailySigAria": "Wykres energii dobowej względem temperatury zewnętrznej",
     "charts.foulingAria": "Wykres trendu ΔT wymiennika",
@@ -722,6 +768,8 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Aktualny stan pompy ciepła",
     "kpi.hydraulicsLabel": "Zasilanie / Powrót i ΔT",
+    "kpi.setpointLabel": "Zadana",
+    "kpi.setpointTitle": "Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)",
     "kpi.dhwLabel": "Zasobnik CWU",
     "kpi.dhwDiff": "CWU − Zasilanie: {value}",
     "kpi.outdoorLabel": "Temperatura zewnętrzna",
@@ -763,7 +811,7 @@ const MESSAGES = {
     "drawer.eevMain": "Zawór EEV główny",
     "drawer.eevEvi": "Zawór EEV wtryskowy",
     "drawer.unitStatus": "Status jednostki",
-    "drawer.targetTemp": "Zadana z krzywej [?]",
+    "drawer.targetTemp": "Zadana z krzywej",
     "drawer.powerBreakdown": "Rozbicie mocy chwilowej",
     "drawer.powerBreakdownFmt":
       "Sprężarka {comp} · Wentylator {fan} · Pompa {pump} · Grzałki {heaters} · Elektronika {standby}",
@@ -801,6 +849,18 @@ const MESSAGES = {
     "energy.bucketAria": "Okres agregacji energii",
     "energy.bucketAuto": "Auto",
     "energy.activePowerTitle": "Moc grzania a temp. zewnętrzna",
+    "energy.calTitle": "Zużycie energii i temp. zewnętrzna",
+    "energy.calNote": "Suma dobowa (miesiąc) lub miesięczna (rok) względem średniej temperatury zewnętrznej",
+    "energy.calSummary": "{period} · Razem: {total} · Śr. zewn.: {temp}",
+    "energy.calModeAria": "Tryb wykresu kalendarzowego",
+    "energy.calModeMonth": "Miesiąc",
+    "energy.calModeYear": "Rok",
+    "energy.calMonthAria": "Wybierz miesiąc",
+    "energy.calYearAria": "Wybierz rok",
+    "energy.calEmpty": "Brak danych energii dla wybranego okresu",
+    "series.totalEnergy": "Energia całkowita",
+    "series.tempSourceOm": "Open-Meteo",
+    "series.tempSourceB3": "Czujnik B3",
     "energy.activePowerNote":
       "Aktywne grzanie (okna {bucket}, bez defrostu + 3 min) · Kolor: Powrót (°C)",
     "energy.activePowerBadge": "{bucket} ({count} pkt)",
@@ -1020,6 +1080,16 @@ const MESSAGES = {
     "settings.curveB3Source": "Czujnik pompy B3",
     "settings.curveXAxis": "Temp. zewn. — Czujnik pompy B3 (°C)",
     "settings.curveYAxis": "Zadana (°C)",
+    "settings.curveModeAria": "Tryb krzywej Eco",
+    "settings.curvePointsTitle": "Punkty krzywej (P1–P4)",
+    "settings.curveOutdoorShort": "Zewn. (B3)",
+    "settings.curveTargetShort": "Zadana",
+    "settings.curveDragHint": "Przeciągnij punkty na wykresie lub wpisz wartości",
+    "settings.curvePartialHint": "Częściowa edycja · przeciągnij odblokowane punkty",
+    "settings.curveReadOnlyMode": "Tylko do odczytu",
+    "settings.curvePointReadOnly": "Rejestr tylko do odczytu",
+    "settings.curvePointVerticalOnly": "Edycja tylko osi Y (zadana)",
+    "settings.curvePointLabel": "Punkt {n}",
     "settings.badge.ab_verified": "Zweryfikowany A/B",
     "settings.badge.panel_matched": "Z panelu",
     "settings.badge.stride_inferred": "Wywnioskowany",
@@ -1125,6 +1195,20 @@ const MESSAGES = {
   en: {
     "doc.title": "Sprsun Heat Pump Monitor",
     "controls.lightTheme": "Light theme",
+    "controls.darkTheme": "Dark theme",
+    "controls.themeLabel": "Theme",
+    "controls.themeDark": "Dark",
+    "controls.themeLight": "Light",
+    "controls.resumeTitle": "Resume 25s auto-refresh",
+    "controls.customShort": "Custom",
+    "controls.rangeMenuAria": "Select time range",
+    "controls.sidebarExpand": "Expand sidebar",
+    "controls.sidebarCollapse": "Collapse sidebar",
+    "controls.sidebarAria": "Primary navigation",
+    "status.ageTitleWithTz": "Latest telemetry sample age · Timezone: {tz}",
+    "settings.groupInterface": "Appearance & Interface",
+    "settings.groupInterfaceNote": "Language, theme, active session power model, and display timezone",
+    "settings.tzDisplayLabel": "Timezone",
     "cop.title": "Efficiency",
     "cop.estimate": "est.",
     "cop.system": "System COP",
@@ -1140,6 +1224,7 @@ const MESSAGES = {
     "charts.deltaTAria": "Chart of hydraulic ΔT over time",
     "charts.powerAria": "Chart of power and compressor speed",
     "charts.energyAria": "Chart of energy use per period",
+    "charts.energyCalendarAria": "Chart of energy consumption and average outdoor temperature",
     "charts.activePowerAria": "Chart of power against outdoor temperature",
     "charts.dailySigAria": "Chart of daily energy against outdoor temperature",
     "charts.foulingAria": "Chart of the heat exchanger ΔT trend",
@@ -1229,6 +1314,8 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Live heat pump snapshot",
     "kpi.hydraulicsLabel": "Supply / Return & ΔT",
+    "kpi.setpointLabel": "Setpoint",
+    "kpi.setpointTitle": "Current active setpoint calculated by the controller (read-only)",
     "kpi.dhwLabel": "DHW Tank",
     "kpi.dhwDiff": "DHW − Supply: {value}",
     "kpi.outdoorLabel": "Outdoor temp",
@@ -1270,7 +1357,7 @@ const MESSAGES = {
     "drawer.eevMain": "Main EEV",
     "drawer.eevEvi": "Secondary EEV",
     "drawer.unitStatus": "Unit Status",
-    "drawer.targetTemp": "Active target [?]",
+    "drawer.targetTemp": "Active target",
     "drawer.powerBreakdown": "Power Breakdown",
     "drawer.powerBreakdownFmt":
       "Comp {comp} · Fan {fan} · Pump {pump} · Heaters {heaters} · Standby {standby}",
@@ -1308,6 +1395,18 @@ const MESSAGES = {
     "energy.bucketAria": "Energy aggregation bucket",
     "energy.bucketAuto": "Auto",
     "energy.activePowerTitle": "Active Heating Power vs. Outdoor Temp",
+    "energy.calTitle": "Energy Consumption & Outdoor Temp",
+    "energy.calNote": "Daily (month) or monthly (year) total energy against average outdoor temperature",
+    "energy.calSummary": "{period} · Total: {total} · Avg outdoor: {temp}",
+    "energy.calModeAria": "Calendar chart mode",
+    "energy.calModeMonth": "Month",
+    "energy.calModeYear": "Year",
+    "energy.calMonthAria": "Select month",
+    "energy.calYearAria": "Select year",
+    "energy.calEmpty": "No energy data for the selected period",
+    "series.totalEnergy": "Total Energy",
+    "series.tempSourceOm": "Open-Meteo",
+    "series.tempSourceB3": "Unit sensor B3",
     "energy.activePowerNote":
       "Active heating buckets ({bucket}, defrost + 3 min soak excluded) · Color: Return (°C)",
     "energy.activePowerBadge": "{bucket} ({count} pts)",
@@ -1529,6 +1628,16 @@ const MESSAGES = {
     "settings.curveB3Source": "Controller sensor B3",
     "settings.curveXAxis": "Outdoor — Controller sensor B3 (°C)",
     "settings.curveYAxis": "Target (°C)",
+    "settings.curveModeAria": "Eco curve mode",
+    "settings.curvePointsTitle": "Curve points (P1–P4)",
+    "settings.curveOutdoorShort": "Outdoor (B3)",
+    "settings.curveTargetShort": "Target",
+    "settings.curveDragHint": "Drag points on the chart or edit values",
+    "settings.curvePartialHint": "Partial edit · drag unlocked points",
+    "settings.curveReadOnlyMode": "Read-only",
+    "settings.curvePointReadOnly": "Read-only register",
+    "settings.curvePointVerticalOnly": "Y-axis (target) editable only",
+    "settings.curvePointLabel": "Point {n}",
     "settings.badge.ab_verified": "A/B Verified",
     "settings.badge.panel_matched": "Panel-matched",
     "settings.badge.stride_inferred": "Inferred",

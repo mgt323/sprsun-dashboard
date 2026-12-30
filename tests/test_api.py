@@ -39,6 +39,8 @@ from sprsun_monitor.storage.models import (
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
+    EnergyCalendarBucket,
+    EnergyCalendarReport,
     EnergyTemperatureProfile,
     FoulingBandStat,
     FoulingDayRow,
@@ -80,6 +82,7 @@ class FakeReadRepository:
         self.snapshots: list[ConfigSnapshotRow] = []
         self.diagnostics_report: DiagnosticsReport | None = None
         self.energy_profile: EnergyTemperatureProfile | None = None
+        self.energy_calendar: EnergyCalendarReport | None = None
         self.current_weather: WeatherHourlyRow | None = None
         self.weather_result: WeatherQueryResult | None = None
         self.settings_data: SettingsSnapshotData | None = None
@@ -361,6 +364,36 @@ class FakeReadRepository:
             bucket_size="15m",
             active_power=[],
             daily_signature=[],
+        )
+
+    def query_energy_calendar(
+        self,
+        *,
+        mode: Literal["month", "year"],
+        year: int,
+        month: int | None = None,
+        model: Literal["vi", "direct"] | None = None,
+        tz: str,
+        now_utc: datetime | None = None,
+    ) -> EnergyCalendarReport:
+        self._check()
+        self.last_calls["energy_calendar"] = (mode, year, month, model, tz, now_utc)
+        if self.energy_calendar is not None:
+            return self.energy_calendar
+        slot_count = 12 if mode == "year" else 31
+        return EnergyCalendarReport(
+            mode=mode,
+            year=year,
+            month=month,
+            tz=tz,
+            model=model or self.calibration.default_comp_model,
+            available_years=[year],
+            total_kwh=0.0,
+            avg_outdoor_temp_c=None,
+            buckets=[
+                EnergyCalendarBucket(index=i, period_start=NOW_UTC)
+                for i in range(1, slot_count + 1)
+            ],
         )
 
 
@@ -816,6 +849,27 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="control-modal"' in index_res.text
     assert 'id="calibration-modal"' in index_res.text
     assert 'data-tab="settings"' in index_res.text
+    assert 'id="sidebar"' in index_res.text
+    assert 'id="range-popover"' in index_res.text
+    assert 'id="range-dropdown-btn"' in index_res.text
+    assert 'id="settings-lang-group"' in index_res.text
+    assert 'id="settings-theme-group"' in index_res.text
+    assert 'id="settings-model-group"' in index_res.text
+    assert 'id="eco-curve-mode-group"' in index_res.text
+    assert 'id="eco-curve-points-list"' in index_res.text
+    assert 'id="eco-curve-drag-tooltip"' in index_res.text
+    assert 'id="table-settings-curves"' not in index_res.text
+    assert 'id="energy-calendar-card"' in index_res.text
+    assert 'id="energy-cal-mode-group"' in index_res.text
+    assert 'id="energy-cal-month-select"' in index_res.text
+    assert 'id="energy-cal-year-select"' in index_res.text
+    assert 'id="chart-energy-calendar"' in index_res.text
+    assert 'id="tz-pill"' not in index_res.text
+    assert 'class="controls-bar"' not in index_res.text
+    kpi_hydraulics = index_res.text.split('id="kpi-hydraulics"', 1)[1].split("</article>", 1)[0]
+    assert 'id="kpi-setpoint-val"' in kpi_hydraulics
+    kpi_power_section = index_res.text.split('id="kpi-power"', 1)[1].split("</article>", 1)[0]
+    assert 'id="model-group"' in kpi_power_section
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text
 
     vendor_res = client.get("/static/vendor/echarts.min.js")
@@ -1142,7 +1196,7 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     legacy_coils = [False] * 60
     legacy_coils[40] = True
     legacy_hr = [0] * 51
-    legacy_hr[0] = 2  # unconfirmed enum code -> enum_label must fall back to None
+    legacy_hr[0] = 9  # unconfirmed enum code -> enum_label must fall back to None
     legacy_hr[1] = 285  # 28.5 C
     legacy_hr[14] = (-150) & 0xFFFF  # -15.0 C
     repo.settings_data = SettingsSnapshotData(
@@ -1172,7 +1226,7 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert "raw_fc03_eco_curves_276_296" in leg["missing_blocks"]
     pm_by_key = {p["key"]: p for p in leg["groups"]["power_mode"]}
     assert pm_by_key["unit_power_on"]["value"] is True
-    assert pm_by_key["work_mode"]["value"] == 2
+    assert pm_by_key["work_mode"]["value"] == 9
     assert pm_by_key["work_mode"]["enum_label"] is None
     assert leg["groups"]["curves_setpoints"]["heat"][0]["x_c"] is None
     assert leg["groups"]["curves_setpoints"]["active_target_temp_c"] == pytest.approx(30.2)
@@ -1224,6 +1278,14 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["curves_setpoints"]["heat"][0]["x_c"] == pytest.approx(-9.6)
     assert full["groups"]["curves_setpoints"]["heat"][0]["y_c"] == pytest.approx(32.1)
     assert full["groups"]["curves_setpoints"]["heat"][3]["y_c"] == pytest.approx(29.9)
+    target_param = next(
+        p
+        for p in full["groups"]["curves_setpoints"]["params"]
+        if p["key"] == "active_target_temp_candidate"
+    )
+    assert target_param["verification_status"] == "ab_verified"
+    assert target_param["control_mode"] == "readonly_status"
+    assert target_param["write_candidate"] is False
     assert full["groups"]["clock_schedule"]["rtc"]["formatted"] == "2026-12-28 20:45"
     for rtc_param in full["groups"]["clock_schedule"]["rtc"]["params"]:
         assert rtc_param["control_mode"] == "readonly_status"
@@ -1231,9 +1293,8 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["clock_schedule"]["timer1"][0]["on_time"] == "06:00"
     assert full["groups"]["clock_schedule"]["timer1"][0]["off_time"] == "19:30"
     assert full["groups"]["clock_schedule"]["timer1"][0]["is_active"] is True
-    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is (
-        False
-    )
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is True
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_min_param"]["write_candidate"] is True
     assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["key"] == (
         "timer1_tue_on_hour"
     )
@@ -1242,6 +1303,14 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
         full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_policy"]["enabled"]
         is True
     )
+    assert (
+        full["groups"]["clock_schedule"]["timer2"][1]["on_hour_param"]["write_candidate"] is False
+    )
+    pm_full = {p["key"]: p for p in full["groups"]["power_mode"]}
+    assert set(pm_full["work_mode"]["enum_values"].keys()) == {"0", "1", "2", "3", "4"}
+    ph_full = {p["key"]: p for p in full["groups"]["pump_hydraulics"]}
+    assert set(ph_full["pump_work_mode"]["enum_values"].keys()) == {"0", "1", "2"}
+    assert set(ph_full["fan_mode"]["enum_values"].keys()) == {"0", "1", "2", "3"}
     assert full["groups"]["clock_schedule"]["timezones"][0]["cooling_temp"]["value"] == (
         pytest.approx(1.0)
     )
@@ -1256,3 +1325,28 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert "(word 1/2)" in enriched[0].name
     assert enriched[1].key == "antilegionella_temp_setpoint"
     assert "(word 2/2)" in enriched[1].name
+
+
+def test_energy_calendar_endpoint_month_and_year_modes(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    client, repo = _make_client(fw2325_mock_register_map)
+
+    # Default month mode resolves current local year/month from NOW_UTC (2026-12)
+    res_default = client.get("/api/v1/energy/calendar")
+    assert res_default.status_code == 200
+    assert repo.last_calls["energy_calendar"][:3] == ("month", 2026, 12)
+
+    # Explicit November 2026 + model=direct
+    res_month = client.get("/api/v1/energy/calendar?mode=month&year=2026&month=11&model=direct")
+    assert res_month.status_code == 200
+    assert repo.last_calls["energy_calendar"][:4] == ("month", 2026, 11, "direct")
+
+    # Year mode drops month even if passed
+    res_year = client.get("/api/v1/energy/calendar?mode=year&year=2026&month=11")
+    assert res_year.status_code == 200
+    assert repo.last_calls["energy_calendar"][:3] == ("year", 2026, None)
+    assert len(res_year.json()["buckets"]) == 12
+
+    # Invalid month -> 422
+    assert client.get("/api/v1/energy/calendar?mode=month&year=2026&month=13").status_code == 422

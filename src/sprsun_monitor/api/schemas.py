@@ -27,6 +27,7 @@ from sprsun_monitor.storage.models import (
     CommandStatus,
     DiagnosticsBucketRow,
     DiagnosticsSummary,
+    EnergyCalendarReport,
     EnergyTemperatureProfile,
     PollDiagnosticRow,
 )
@@ -269,6 +270,10 @@ class EnergyTemperatureProfileResponse(EnergyTemperatureProfile):
     """Dual scatter payload from `GET /api/v1/energy/temperature-profile`."""
 
 
+class EnergyCalendarResponse(EnergyCalendarReport):
+    """Calendar month/year energy + outdoor temp rollup from `GET /api/v1/energy/calendar`."""
+
+
 class FoulingBandSeries(BaseModel):
     """Daily median ΔT series and sample counts for one load band."""
 
@@ -372,6 +377,7 @@ class SettingParamItem(BaseModel):
     value: int | float | bool | str | None = None
     unit: str | None = None
     enum_label: str | None = None
+    enum_values: dict[int, str] | None = None
     verification_status: VerificationStatus
     control_mode: ControlMode
     write_candidate: bool

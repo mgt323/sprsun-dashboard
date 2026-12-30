@@ -67,24 +67,32 @@ uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
 Zero-build, **100% offline** frontend (vendored **Apache ECharts 5.6.0**, system/tabular font
 stack, inline SVGs, no external requests) with Polish default and live `PL | EN` switching:
 
-- **Live overview:** Graphite instrument console (dark default, persisted light theme), animated
-  series hydraulic schematic (impeller & flow direction reverse during defrost), live actuator
-  strip, collapsible refrigerant/EEV drawer, estimated COP / daily SCOP / Carnot ratio, current
-  Open-Meteo conditions with 48 h frost-risk forecast, and 3 synchronized charts (`Temperatures`,
-  `ΔT`, `Power & Modulation`).
-- **Energy:** Local-day kWh breakdown, active heating power vs. outdoor temperature, and daily
-  energy signature (`Total` / `Compressor` toggle).
+- **Live overview:** Graphite instrument console (dark default, persisted light theme) with a
+  single sticky translucent header, collapsible desktop sidebar / mobile floating pill bottom nav,
+  `Supply / Return & ΔT` KPI card with verified read-only active setpoint (`FC03@488`), interactive
+  `VI | Direct` toggle inside the power KPI card, animated series hydraulic schematic (impeller &
+  flow direction reverse during defrost), live actuator strip, collapsible refrigerant/EEV drawer,
+  estimated COP / daily SCOP / Carnot ratio, current Open-Meteo conditions with 48 h frost-risk
+  forecast, and 3 synchronized charts (`Temperatures`, `ΔT`, `Power & Modulation`).
+- **Energy:** Local-day kWh breakdown, monthly/yearly energy consumption & average outdoor
+  temperature combo chart (`GET /api/v1/energy/calendar`, Open-Meteo with clean `B3` fallback),
+  active heating power vs. outdoor temperature, and daily energy signature (`Total` / `Compressor`
+  toggle).
 - **Fouling ΔT:** Seasonal steady-state median `ΔT` trend across calibrated compressor power bands
   (excludes defrost and 3-min post-defrost soak).
 - **Diagnostics:** EW11/poller latency & retry stats, relay timelines, error log, slow-tier config
   snapshot diffs, and read-only active `power_calibration` view.
 - **Settings (`Ustawienia`):** Carel configuration snapshot (`GET /api/v1/settings`) grouped into 6
-  sections with verification badges, interactive `U12` Eco heating curve with live `B3` operating
-  point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual boiler-room notes,
-  **Control Status & allowlist-gated Modbus Edit Mode** (21 verified `FC05`/`FC06` controls,
-  consolidated preview/confirm modal, sequential runner, `Dry run` toggle), **independent DB Power &
-  COP Calibration editor** (all 16 fields with local diff confirmation modal and `409` reload), and
-  a collapsible **Control Queue & Audit** drawer.
+  sections with verification badges, **3-mode interactive draggable Eco curve editor** (`U12`
+  Heating / `U11` Cooling / `U13` DHW with live `B3` operating point marker and two-way sync to
+  `P1–P4` inputs in Edit Mode), 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual
+  boiler-room notes, **Control Status & allowlist-gated Modbus Edit Mode** (64 verified `FC05`/`FC06`
+  controls incl. `work_mode`/`pump_work_mode`/`fan_mode` enums, `U03` hysteresis, `U04` PID, `U08`
+  pump ΔT, `U12` Eco heat curve `X/Y`, `TIMER1` `HH:MM`, consolidated preview/confirm modal,
+  sequential runner, `Dry run` toggle), **independent DB Power & COP Calibration editor** (all 16
+  fields with local diff confirmation modal and `409` reload), synced **Appearance & Interface**
+  card (`PL | EN`, Light/Dark theme, `VI | Direct`, timezone), and a collapsible **Control Queue &
+  Audit** drawer (auto-refreshes on open).
 
 ## Virtual Power Calibration
 
@@ -139,5 +147,7 @@ uv run pytest -m integration -v
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
 | **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
-| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Live-verified (PR open) |
+| **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Done (merged / PR #11) |
+| **4d — UI Upgrade & Settings Extension** | Audit drawer auto-refresh, expanded verified register allowlist (`64` writable / `97` verified incl. `U12` Eco curve `X/Y`, `TIMER1` `HH:MM`, `U03` hysteresis, `U04` PID, `U08` pump ΔT, and `work_mode`/`pump_work_mode`/`fan_mode` enum `<select>` support) | Offline-verified (ready for scoped `api` + `poller` deploy) |
+| **4e — Indoor Sensor (`tinytuya`)** | Local LAN indoor temperature/humidity sensor ingestion via `tinytuya`, storage/API extensions, and UI integration for room comfort context & Phase 5 tuning | Planned |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |

@@ -518,3 +518,78 @@ def test_preview_staleness_keys_off_latest_ok_slow_poll(
     body_d = res_d.json()
     assert body_d["slow_poll_age_s"] is None
     assert not any("900 s" in w for w in body_d["warnings"])
+
+
+def test_live_yaml_enum_preview_and_enqueue() -> None:
+    from pathlib import Path
+
+    from sprsun_monitor.registers.loader import load_register_map
+
+    live_yaml = Path(__file__).resolve().parent.parent / "config" / "registers.yaml"
+    reg_map = load_register_map(live_yaml)
+    client, ro, _rw = _make_ctrl_client(reg_map, control_enabled=True)
+    assert ro.snapshot is not None
+    # Seed a full config block so work_mode (0), pump_work_mode (11), fan_mode (12) are present
+    cfg = [0] * 51
+    cfg[0] = 1  # Heating
+    cfg[11] = 0  # Normal
+    cfg[12] = 2  # EcoMode
+    ro.snapshot = ro.snapshot.model_copy(
+        update={"blocks": {**ro.snapshot.blocks, "raw_fc03_config_0_50": cfg}}
+    )
+
+    # Preview pump_work_mode -> 1 (Demand)
+    p_pump = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "pump_work_mode", "value": 1, "dry_run": False},
+    )
+    assert p_pump.status_code == 200
+    assert p_pump.json()["target_raw"] == 1
+    assert p_pump.json()["can_execute"] is True
+
+    # Preview fan_mode -> 1 (Night)
+    p_fan = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "fan_mode", "value": 1, "dry_run": False},
+    )
+    assert p_fan.status_code == 200
+    assert p_fan.json()["target_raw"] == 1
+    assert p_fan.json()["can_execute"] is True
+
+    # Preview work_mode -> 4 (Hot Water + Heat) includes side_effect_note warning
+    p_wm = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "work_mode", "value": 4, "dry_run": False},
+    )
+    assert p_wm.status_code == 200
+    assert p_wm.json()["target_raw"] == 4
+    assert any("3-way valve" in w for w in p_wm.json()["warnings"])
+
+    # Invalid enum code -> 422
+    bad = client.post(
+        "/api/v1/control/preview",
+        json={"register_key": "pump_work_mode", "value": 9, "dry_run": False},
+    )
+    assert bad.status_code == 422
+
+    # Enqueue valid pump_work_mode = 2 (Interval) -> 201
+    enq = client.post(
+        "/api/v1/control/commands",
+        json={
+            "register_key": "pump_work_mode",
+            "value": 2,
+            "expected_current_raw": 0,
+            "confirm": True,
+            "dry_run": False,
+        },
+    )
+    assert enq.status_code == 201
+    assert enq.json()["target_raw"] == 2
+
+    # Settings exposes enum_values for all 3 confirmed enum registers
+    settings = client.get("/api/v1/settings").json()
+    pm = {p["key"]: p for p in settings["groups"]["power_mode"]}
+    ph = {p["key"]: p for p in settings["groups"]["pump_hydraulics"]}
+    assert set(pm["work_mode"]["enum_values"].keys()) == {"0", "1", "2", "3", "4"}
+    assert set(ph["pump_work_mode"]["enum_values"].keys()) == {"0", "1", "2"}
+    assert set(ph["fan_mode"]["enum_values"].keys()) == {"0", "1", "2", "3"}

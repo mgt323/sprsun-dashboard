@@ -13,6 +13,7 @@ import {
   formatFoulingBandLabel,
   formatNumber,
   formatUnit,
+  getLocale,
   pluralize,
   t,
   translateFc02Label,
@@ -299,6 +300,9 @@ export class DashboardCharts {
             const inst = echarts.getInstanceByDom(target);
             if (inst) {
               inst.resize();
+              if (inst === this.instances.ecoCurve) {
+                this._syncEcoCurveGraphics();
+              }
             }
           }
           this._pendingResize.clear();
@@ -312,6 +316,7 @@ export class DashboardCharts {
     this._legendChoices = new WeakMap(); // chart -> Map(series id -> selected)
     this._seriesIds = new WeakMap(); // chart -> Map(series name -> series id)
     this._relaysSource = null;
+    this._ecoCurveState = null;
   }
 
   /**
@@ -399,6 +404,7 @@ export class DashboardCharts {
         inst.resize();
       }
     }
+    this._syncEcoCurveGraphics();
   }
 
   _buildOverviewDataZoom(preserveZoom, fmt) {
@@ -1840,19 +1846,263 @@ export class DashboardCharts {
       });
   }
 
-  renderEcoCurve(curvesSection, { tz = "UTC" } = {}) {
+  _hideEcoDragTooltip() {
+    const tip = document.getElementById("eco-curve-drag-tooltip");
+    if (tip) tip.hidden = true;
+  }
+
+  _showEcoDragTooltip(px, py, idx, xVal, yVal) {
+    const tip = document.getElementById("eco-curve-drag-tooltip");
+    const chartEl = document.getElementById("chart-eco-curve");
+    const wrapEl = document.getElementById("eco-curve-chart-wrap");
+    if (!tip || !chartEl || !wrapEl) return;
+
+    const xFmt = formatAxisNumber(xVal, 1);
+    const yFmt = formatAxisNumber(yVal, 1);
+    tip.textContent = `P${idx + 1} · ${xFmt} °C → ${yFmt} °C`;
+    tip.hidden = false;
+
+    const chartRect = chartEl.getBoundingClientRect();
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const offsetX = chartRect.left - wrapRect.left + px;
+    const offsetY = chartRect.top - wrapRect.top + py;
+    const tipW = tip.offsetWidth || 160;
+    const tipH = tip.offsetHeight || 28;
+    const clampedLeft = Math.max(8, Math.min(wrapRect.width - tipW - 8, offsetX - tipW / 2));
+    const top = Math.max(4, offsetY - tipH - 18);
+    tip.style.transform = `translate3d(${Math.round(clampedLeft)}px, ${Math.round(top)}px, 0)`;
+  }
+
+  _snapEcoValue(val, step, anchor, minVal, maxVal) {
+    const s = step > 0 ? step : 0.1;
+    const decimals = String(s).includes(".") ? String(s).split(".")[1].length : 0;
+    const base = Number.isFinite(anchor) ? anchor : 0;
+    let snapped = base + Math.round((val - base) / s) * s;
+    if (Number.isFinite(minVal)) snapped = Math.max(minVal, snapped);
+    if (Number.isFinite(maxVal)) snapped = Math.min(maxVal, snapped);
+    return Number(snapped.toFixed(decimals));
+  }
+
+  _syncEcoCurveGraphics() {
+    const chart = this.instances.ecoCurve;
+    const st = this._ecoCurveState;
+    if (!chart || !st || st.isDragging) return;
+
+    if (!st.editMode || !Array.isArray(st.points) || st.points.length === 0) {
+      chart.setOption({ graphic: [] }, { replaceMerge: ["graphic"] });
+      return;
+    }
+
+    const surfaceColor = cssVar("--surface");
+    const color = st.color;
+    const pts = st.points;
+    const elements = [];
+
+    for (let i = 0; i < pts.length; i += 1) {
+      const p = pts[i];
+      if (!p || p.x === null || p.y === null || (!p.canEditX && !p.canEditY)) continue;
+      const pixel = chart.convertToPixel("grid", [p.x, p.y]);
+      if (!Array.isArray(pixel) || !Number.isFinite(pixel[0]) || !Number.isFinite(pixel[1])) {
+        continue;
+      }
+      const [px, py] = pixel;
+      const cursor = p.canEditX && p.canEditY ? "grab" : p.canEditY ? "ns-resize" : "ew-resize";
+
+      elements.push({
+        id: `eco-handle-${i}`,
+        type: "group",
+        x: px,
+        y: py,
+        z: 100,
+        draggable: true,
+        cursor,
+        children: [
+          {
+            id: `eco-hit-${i}`,
+            type: "circle",
+            shape: { r: 20 },
+            style: { fill: "rgba(0, 0, 0, 0)" },
+            cursor,
+          },
+          {
+            id: `eco-ring-${i}`,
+            type: "circle",
+            shape: { r: 9 },
+            style: {
+              fill: color,
+              stroke: surfaceColor,
+              lineWidth: 2.5,
+              shadowBlur: 10,
+              shadowColor: color,
+            },
+            cursor,
+          },
+        ],
+        onmouseover: () => {
+          chart.setOption({
+            graphic: [
+              {
+                id: `eco-ring-${i}`,
+                scaleX: 1.28,
+                scaleY: 1.28,
+                style: { shadowBlur: 18, shadowColor: color },
+              },
+            ],
+          });
+        },
+        onmouseout: () => {
+          if (st.isDragging && st.draggingIdx === i) return;
+          chart.setOption({
+            graphic: [
+              {
+                id: `eco-ring-${i}`,
+                scaleX: 1,
+                scaleY: 1,
+                style: { shadowBlur: 10, shadowColor: color },
+              },
+            ],
+          });
+        },
+        ondrag: (e) => {
+          if (!st.isDragging || st.draggingIdx !== i) {
+            st.isDragging = true;
+            st.draggingIdx = i;
+            st.onDragStateChange?.(i);
+          }
+          const raw = chart.convertFromPixel("grid", [e.target.x, e.target.y]);
+          if (!Array.isArray(raw) || !Number.isFinite(raw[0]) || !Number.isFinite(raw[1])) return;
+
+          let nextX = p.canEditX ? raw[0] : p.x;
+          let nextY = p.canEditY ? raw[1] : p.y;
+
+          const xStep = p.xStep > 0 ? p.xStep : 0.1;
+          const yStep = p.yStep > 0 ? p.yStep : 0.1;
+          const xMin = Number.isFinite(p.xMin) ? p.xMin : -30;
+          const xMax = Number.isFinite(p.xMax) ? p.xMax : 45;
+          const yMin = Number.isFinite(p.yMin) ? p.yMin : 5;
+          const yMax = Number.isFinite(p.yMax) ? p.yMax : 60;
+
+          if (p.canEditX) {
+            let lower = xMin;
+            let upper = xMax;
+            const preferredGap = Math.max(0.5, xStep);
+            const prevX = i > 0 && pts[i - 1]?.x !== null ? pts[i - 1].x : null;
+            const nextNbrX = i < pts.length - 1 && pts[i + 1]?.x !== null ? pts[i + 1].x : null;
+            if (prevX !== null) lower = Math.max(lower, prevX + preferredGap);
+            if (nextNbrX !== null) upper = Math.min(upper, nextNbrX - preferredGap);
+            if (lower > upper) {
+              lower = prevX !== null ? Math.max(xMin, prevX + xStep) : xMin;
+              upper = nextNbrX !== null ? Math.min(xMax, nextNbrX - xStep) : xMax;
+            }
+            if (lower > upper) {
+              nextX = p.x;
+            } else {
+              nextX = this._snapEcoValue(nextX, xStep, xMin, lower, upper);
+            }
+          }
+
+          if (p.canEditY) {
+            nextY = this._snapEcoValue(nextY, yStep, yMin, yMin, yMax);
+          }
+
+          p.x = nextX;
+          p.y = nextY;
+
+          const constrainedPx = chart.convertToPixel("grid", [nextX, nextY]);
+          if (Array.isArray(constrainedPx)) {
+            e.target.attr({ x: constrainedPx[0], y: constrainedPx[1], cursor: "grabbing" });
+            this._showEcoDragTooltip(constrainedPx[0], constrainedPx[1], i, nextX, nextY);
+          }
+
+          chart.setOption({
+            series: [
+              {
+                id: "eco-active-curve",
+                data: pts
+                  .filter((pt) => pt && pt.x !== null && pt.y !== null)
+                  .map((pt) => ({ value: [pt.x, pt.y], pointIndex: pt.index - 1 })),
+              },
+            ],
+          });
+
+          st.onPointDrag?.(i, nextX, nextY, { dragging: true });
+        },
+        ondragend: () => {
+          const finalX = p.x;
+          const finalY = p.y;
+          st.isDragging = false;
+          st.draggingIdx = null;
+          this._hideEcoDragTooltip();
+          st.onDragStateChange?.(null);
+          st.onPointDrag?.(i, finalX, finalY, { dragging: false });
+          this._syncEcoCurveGraphics();
+        },
+      });
+    }
+
+    chart.setOption({ graphic: elements }, { replaceMerge: ["graphic"] });
+  }
+
+  renderEcoCurve(
+    curvesSection,
+    {
+      tz = "UTC",
+      mode = "heat",
+      points = null,
+      editMode = false,
+      showLivePoint = true,
+      preserveBounds = false,
+      onPointDrag = null,
+      onDragStateChange = null,
+    } = {}
+  ) {
     const chart = this._ensure("ecoCurve", "chart-eco-curve");
     if (!chart) return;
     const theme = themeColors();
     const fmt = createLocaleTimeFormatter(tz);
-    const heatPts = (curvesSection?.heat || [])
-      .filter((p) => p.x_c !== null && p.x_c !== undefined && p.y_c !== null && p.y_c !== undefined)
-      .map((p) => [p.x_c, p.y_c])
-      .sort((a, b) => a[0] - b[0]);
 
-    if (heatPts.length === 0) {
+    const modeMeta = {
+      heat: { labelKey: "settings.curveHeat", color: cssVar("--hot") || PALETTE.outdoor },
+      cool: { labelKey: "settings.curveCool", color: cssVar("--cold") || PALETTE.inlet },
+      hot_water: { labelKey: "settings.curveDhw", color: cssVar("--series-dhw") || PALETTE.dhw },
+    }[mode] || { labelKey: "settings.curveHeat", color: cssVar("--hot") || PALETTE.outdoor };
+
+    const normalizedPts = Array.isArray(points)
+      ? points.map((p, idx) => ({
+          index: p.index ?? idx + 1,
+          x: p.x !== null && p.x !== undefined && Number.isFinite(Number(p.x)) ? Number(p.x) : null,
+          y: p.y !== null && p.y !== undefined && Number.isFinite(Number(p.y)) ? Number(p.y) : null,
+          canEditX: Boolean(p.canEditX),
+          canEditY: Boolean(p.canEditY),
+          xMin: p.xMin,
+          xMax: p.xMax,
+          xStep: p.xStep ?? 0.1,
+          yMin: p.yMin,
+          yMax: p.yMax,
+          yStep: p.yStep ?? 0.1,
+        }))
+      : (curvesSection?.[mode] || []).map((p, idx) => ({
+          index: p.index ?? idx + 1,
+          x: p.x_c !== null && p.x_c !== undefined ? Number(p.x_c) : null,
+          y: p.y_c !== null && p.y_c !== undefined ? Number(p.y_c) : null,
+          canEditX: false,
+          canEditY: false,
+          xMin: -30,
+          xMax: 45,
+          xStep: 0.1,
+          yMin: 5,
+          yMax: 60,
+          yStep: 0.1,
+        }));
+
+    const validPts = normalizedPts.filter((p) => p.x !== null && p.y !== null);
+
+    if (validPts.length === 0) {
+      this._ecoCurveState = null;
+      this._hideEcoDragTooltip();
       this._setOption(chart, {
         animation: false,
+        graphic: [],
         title: {
           text: t("settings.curveEmpty"),
           left: "center",
@@ -1868,28 +2118,59 @@ export class DashboardCharts {
 
     const live = curvesSection?.live_operating_point || {};
     const hasLive =
+      showLivePoint &&
       live.outdoor_temp_c !== null &&
       live.outdoor_temp_c !== undefined &&
       live.active_target_temp_c !== null &&
       live.active_target_temp_c !== undefined;
 
     const liveData = hasLive ? [[live.outdoor_temp_c, live.active_target_temp_c]] : [];
-    const xs = [...heatPts.map((p) => p[0]), ...liveData.map((p) => p[0])];
-    const ys = [...heatPts.map((p) => p[1]), ...liveData.map((p) => p[1])];
-    const xPad = Math.max(1, (Math.max(...xs) - Math.min(...xs)) * 0.12);
-    const yPad = Math.max(0.5, (Math.max(...ys) - Math.min(...ys)) * 0.18);
+    const xs = [...validPts.map((p) => p.x), ...liveData.map((p) => p[0])];
+    const ys = [...validPts.map((p) => p.y), ...liveData.map((p) => p[1])];
 
+    let bounds;
+    if (
+      preserveBounds &&
+      this._ecoCurveState &&
+      this._ecoCurveState.mode === mode &&
+      this._ecoCurveState.bounds
+    ) {
+      bounds = this._ecoCurveState.bounds;
+    } else {
+      const anyEditable = editMode && validPts.some((p) => p.canEditX || p.canEditY);
+      const xSpan = Math.max(0, Math.max(...xs) - Math.min(...xs));
+      const ySpan = Math.max(0, Math.max(...ys) - Math.min(...ys));
+      const xPad = anyEditable ? Math.max(3, xSpan * 0.22) : Math.max(1.5, xSpan * 0.14);
+      const yPad = anyEditable ? Math.max(2, ySpan * 0.25) : Math.max(0.8, ySpan * 0.2);
+      bounds = {
+        xMin: Math.floor(Math.min(...xs) - xPad),
+        xMax: Math.ceil(Math.max(...xs) + xPad),
+        yMin: Math.floor((Math.min(...ys) - yPad) * 2) / 2,
+        yMax: Math.ceil((Math.max(...ys) + yPad) * 2) / 2,
+      };
+    }
+
+    const curveName = t(modeMeta.labelKey);
     const series = [
       {
-        id: "eco-heat-curve",
-        name: t("settings.curveHeat"),
+        id: "eco-active-curve",
+        name: curveName,
         type: "line",
         smooth: false,
         symbol: "circle",
-        symbolSize: 8,
-        lineStyle: { width: 2.5, color: PALETTE.outdoor },
-        itemStyle: { color: PALETTE.outdoor },
-        data: heatPts,
+        symbolSize: editMode ? 10 : 8,
+        lineStyle: { width: 2.5, color: modeMeta.color },
+        itemStyle: { color: modeMeta.color },
+        label: {
+          show: true,
+          position: "top",
+          distance: editMode ? 12 : 8,
+          color: theme.muted,
+          fontSize: 10,
+          fontFamily: theme.mono,
+          formatter: (params) => `P${(params.data?.pointIndex ?? params.dataIndex) + 1}`,
+        },
+        data: validPts.map((pt) => ({ value: [pt.x, pt.y], pointIndex: pt.index - 1 })),
       },
     ];
 
@@ -1899,9 +2180,9 @@ export class DashboardCharts {
         name: t("settings.curveLivePoint"),
         type: "scatter",
         symbol: "diamond",
-        symbolSize: 14,
+        symbolSize: 13,
         itemStyle: {
-          color: PALETTE.outlet,
+          color: cssVar("--accent"),
           borderColor: cssVar("--surface"),
           borderWidth: 2,
         },
@@ -1909,6 +2190,18 @@ export class DashboardCharts {
         data: liveData,
       });
     }
+
+    this._ecoCurveState = {
+      mode,
+      color: modeMeta.color,
+      points: normalizedPts,
+      editMode,
+      bounds,
+      isDragging: false,
+      draggingIdx: null,
+      onPointDrag,
+      onDragStateChange,
+    };
 
     this._setOption(chart, {
       animation: false,
@@ -1928,26 +2221,28 @@ export class DashboardCharts {
               `<br>${escapeHtml(t("settings.targetShort"))}: <strong>${formatUnit(yVal, 1, "°C")}</strong>`
             );
           }
+          const ptNum = (params.data?.pointIndex ?? params.dataIndex) + 1;
           return (
-            `<strong>${escapeHtml(t("settings.curveHeat"))}</strong>` +
+            `<strong>${escapeHtml(curveName)} · P${ptNum}</strong>` +
             `<br>${escapeHtml(t("settings.curveB3Source"))}: <strong>${formatUnit(xVal, 1, "°C")}</strong>` +
-            `<br>${escapeHtml(t("settings.curveYAxis"))}: <strong>${formatUnit(yVal, 1, "°C")}</strong>`
+            `<br>${escapeHtml(t("settings.curveTargetShort"))}: <strong>${formatUnit(yVal, 1, "°C")}</strong>`
           );
         },
       },
       legend: {
-        type: "scroll",
-        top: 0,
+        right: 10,
+        top: 6,
+        itemGap: 14,
         textStyle: { color: theme.muted, fontSize: 11 },
       },
-      grid: { left: 52, right: 24, top: 40, bottom: 44 },
+      grid: { left: 56, right: 24, top: 56, bottom: 48 },
       xAxis: {
         type: "value",
         name: t("settings.curveXAxis"),
         nameLocation: "middle",
-        nameGap: 26,
-        min: Math.floor(Math.min(...xs) - xPad),
-        max: Math.ceil(Math.max(...xs) + xPad),
+        nameGap: 28,
+        min: bounds.xMin,
+        max: bounds.xMax,
         nameTextStyle: { color: theme.muted, fontSize: 11 },
         axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 1)}°` },
         splitLine: { lineStyle: { color: theme.gridLine } },
@@ -1955,13 +2250,181 @@ export class DashboardCharts {
       yAxis: {
         type: "value",
         name: t("settings.curveYAxis"),
-        min: Math.floor((Math.min(...ys) - yPad) * 2) / 2,
-        max: Math.ceil((Math.max(...ys) + yPad) * 2) / 2,
-        nameTextStyle: { color: theme.muted, fontSize: 11 },
+        nameGap: 16,
+        min: bounds.yMin,
+        max: bounds.yMax,
+        axisLine: { onZero: false },
+        nameTextStyle: {
+          color: theme.muted,
+          fontSize: 11,
+          align: "left",
+          padding: [0, 0, 0, -24],
+        },
         axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 1)}°` },
         splitLine: { lineStyle: { color: theme.gridLine } },
       },
       series,
+    });
+
+    this._syncEcoCurveGraphics();
+  }
+
+  renderEnergyCalendar(report, { tz = "UTC" } = {}) {
+    const chart = this._ensure("energyCalendar", "chart-energy-calendar");
+    if (!chart) return;
+    const theme = themeColors();
+    const buckets = report?.buckets || [];
+    const hasAny = buckets.some(
+      (b) => b.total_kwh !== null || b.avg_outdoor_temp_c !== null
+    );
+    if (!report || buckets.length === 0 || !hasAny) {
+      this._setOption(chart, {
+        animation: false,
+        title: {
+          text: t("energy.calEmpty"),
+          left: "center",
+          top: "middle",
+          textStyle: { color: theme.muted, fontSize: 13, fontWeight: "normal" },
+        },
+        xAxis: { type: "category", show: false, data: [] },
+        yAxis: [{ type: "value", show: false }],
+        series: [],
+      });
+      return;
+    }
+
+    const locale = getLocale();
+    const isYear = report.mode === "year";
+    const monthShortFmt = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+    const monthLongFmt = new Intl.DateTimeFormat(locale, { month: "long", timeZone: "UTC" });
+    const dayFmt = new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone: tz,
+    });
+
+    const labels = buckets.map((b) =>
+      isYear
+        ? monthShortFmt.format(new Date(Date.UTC(report.year, b.index - 1, 1)))
+        : String(b.index)
+    );
+    const kwhData = buckets.map((b) => b.total_kwh);
+    const tempData = buckets.map((b) => b.avg_outdoor_temp_c);
+    const validTemps = tempData.filter((v) => v !== null && v !== undefined);
+    const spansZero =
+      validTemps.length > 0 && Math.min(...validTemps) < 0 && Math.max(...validTemps) > 0;
+    const narrow = chart.getWidth() < 480;
+
+    this._setOption(chart, {
+      animation: false,
+      title: { show: false },
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: theme.tooltipBg,
+        borderColor: theme.tooltipBorder,
+        textStyle: { color: theme.text, fontSize: 12 },
+        formatter: (params) => {
+          if (!Array.isArray(params) || params.length === 0) return "";
+          const idx = params[0].dataIndex;
+          const b = buckets[idx];
+          if (!b) return "";
+          const heading = isYear
+            ? `${monthLongFmt.format(new Date(Date.UTC(report.year, b.index - 1, 1)))} ${report.year}`
+            : dayFmt.format(new Date(Date.parse(b.period_start)));
+          const srcLabel =
+            b.outdoor_temp_source === "open_meteo"
+              ? t("series.tempSourceOm")
+              : b.outdoor_temp_source === "b3_clean"
+                ? t("series.tempSourceB3")
+                : "";
+          const lines = [`<strong>${escapeHtml(heading)}</strong>`];
+          lines.push(
+            `${params[0].marker}${escapeHtml(t("series.totalEnergy"))} (${report.model.toUpperCase()}): <strong>${formatUnit(b.total_kwh, 2, "kWh")}</strong>`
+          );
+          const tempMarker = params[1]?.marker || "";
+          const srcSuffix = srcLabel ? ` <span style="opacity:0.75">(${escapeHtml(srcLabel)})</span>` : "";
+          lines.push(
+            `${tempMarker}${escapeHtml(t("series.avgOutdoor"))}: <strong>${formatUnit(b.avg_outdoor_temp_c, 1, "°C")}</strong>${srcSuffix}`
+          );
+          if (b.sample_count > 0) {
+            lines.push(
+              `${escapeHtml(t("series.ttCoverage"))}: <strong>${formatUnit(b.coverage_pct, 1, "%")}</strong>`
+            );
+          }
+          return lines.join("<br>");
+        },
+      },
+      legend: {
+        right: 10,
+        top: 2,
+        textStyle: { color: theme.muted, fontSize: 11 },
+      },
+      grid: {
+        left: narrow ? 42 : 54,
+        right: narrow ? 42 : 54,
+        top: narrow ? 56 : 48,
+        bottom: 32,
+      },
+      xAxis: {
+        type: "category",
+        data: labels,
+        axisLabel: {
+          color: theme.muted,
+          interval: isYear ? 0 : narrow ? 2 : 0,
+        },
+        splitLine: { show: false },
+      },
+      yAxis: [
+        {
+          type: "value",
+          name: "kWh",
+          min: 0,
+          nameTextStyle: { color: theme.muted, fontSize: 11 },
+          axisLabel: { color: theme.muted, formatter: (v) => formatAxisNumber(v, 1) },
+          splitLine: { lineStyle: { color: theme.gridLine } },
+        },
+        {
+          type: "value",
+          name: "°C",
+          nameTextStyle: { color: theme.muted, fontSize: 11 },
+          axisLabel: { color: theme.muted, formatter: (v) => `${formatAxisNumber(v, 0)}°` },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          id: "cal-total-kwh",
+          name: t("series.totalEnergy"),
+          type: "bar",
+          barMaxWidth: isYear ? 34 : 20,
+          itemStyle: { color: PALETTE.comp, borderRadius: [4, 4, 0, 0] },
+          data: kwhData,
+        },
+        {
+          id: "cal-avg-outdoor",
+          name: t("series.avgOutdoor"),
+          type: "line",
+          yAxisIndex: 1,
+          smooth: 0.25,
+          connectNulls: false,
+          symbol: "circle",
+          symbolSize: isYear ? 7 : 5,
+          lineStyle: { width: 2.5, color: PALETTE.outlet },
+          itemStyle: { color: PALETTE.outlet },
+          markLine: spansZero
+            ? {
+                silent: true,
+                symbol: "none",
+                lineStyle: { type: "dashed", color: theme.muted, opacity: 0.45 },
+                label: { show: false },
+                data: [{ yAxis: 0 }],
+              }
+            : undefined,
+          data: tempData,
+        },
+      ],
     });
   }
 }

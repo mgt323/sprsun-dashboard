@@ -45,24 +45,24 @@ Canonical human-readable reference for the Carel FW 2325 (`Code 1 3 2`, `FW 2325
 
 | Addr | Key | Screen | Panel Label | Type / Scale | Baseline | Status | Notes |
 | ---: | :--- | :---: | :--- | :--- | :---: | :---: | :--- |
-| `0` | `work_mode` | `U00` | Work mode select | `enum` | `Heating (1)` | `A/B-verified` | `1=Heating`, `4` observed on `U10` switch; other modes unconfirmed |
+| `0` | `work_mode` | `U00` | Work mode select | `enum` | `Heating (1)` | `A/B-verified` | `0=Cooling`, `1=Heating`, `2=Hot Water`, `3=Hot Water + Cool`, `4=Hot Water + Heat` (Dec 30) |
 | `1` | `heating_setpoint` | `U01` | Heating setp. | `int16 × 0.1 °C` | `28.5 °C` | `A/B-verified` | Tested `28.5 -> 28.6 -> 28.5 °C` |
 | `2` | `cooling_setpoint` | `U01` | Cooling setp. | `int16 × 0.1 °C` | `25.0 °C` | `panel-matched` | Pending individual A/B test |
 | `3` | `hot_water_setpoint` | `U01` | Hotwater setp. | `int16 × 0.1 °C` | `41.0 °C` | `panel-matched` | Pending individual A/B test |
 | `4` | `hot_water_temp_diff` | `U02` | Hot water Temp.diff. | `int16 × 0.1 °C` | `2.4 °C` | `panel-matched` | Pending individual A/B test |
-| `6` | `cool_heat_temp_diff` | `U03` | Cool & heat Temp.diff. | `int16 × 0.1 °C` | `4.0 °C` | `panel-matched` | Pending individual A/B test |
-| `7` | `cool_heat_stop_temp_diff` | `U03` | Cool & heat Stop temp.diff. | `int16 × 0.1 °C` | `2.5 °C` | `panel-matched` | Pending individual A/B test |
-| `8` | `pid_kp` | `U04` | PID Kp | `int16 × 0.1 °C` | `5.0 °C` | `panel-matched` | Pending individual A/B test |
-| `9` | `pid_integral_s` | `U04` | PID Integral | `uint16` (`s`) | `200 s` | `panel-matched` | Pending individual A/B test |
-| `10` | `pid_differential_s` | `U04` | PID Differential | `uint16` (`s`) | `0 s` | `panel-matched` | Pending individual A/B test |
-| `11` | `pump_work_mode` | `U05` | Pump work | `enum` | `Normal (0)` | `A/B-verified` | Tested `0 -> 1 -> 0`; exact label for `1` (`Interval` vs `Demand`) unconfirmed |
-| `12` | `fan_mode` | `U06` | Fan mode | `enum` | `EcoMode (2)` | `panel-matched` | Other mode integers unconfirmed |
+| `6` | `cool_heat_temp_diff` | `U03` | Cool & heat Temp.diff. | `int16 × 0.1 °C` | `4.0 °C` | `A/B-verified` | Tested `4.0 -> 4.1 -> 4.0 °C` (Dec 30) |
+| `7` | `cool_heat_stop_temp_diff` | `U03` | Cool & heat Stop temp.diff. | `int16 × 0.1 °C` | `2.5 °C` | `A/B-verified` | Tested `2.5 -> 2.6 °C` (Dec 30) |
+| `8` | `pid_kp` | `U04` | PID Kp | `int16 × 0.1 °C` | `5.0 °C` | `A/B-verified` | Tested `5.0 -> 5.1 -> 5.0 °C` (Dec 30) |
+| `9` | `pid_integral_s` | `U04` | PID Integral | `uint16` (`s`) | `200 s` | `A/B-verified` | Tested `200 -> 201 -> 200 s` (Dec 30) |
+| `10` | `pid_differential_s` | `U04` | PID Differential | `uint16` (`s`) | `0 s` | `A/B-verified` | Tested `0 -> 1 -> 0 s` (Dec 30) |
+| `11` | `pump_work_mode` | `U05` | Pump work | `enum` | `Normal (0)` | `A/B-verified` | `0=Normal`, `1=Demand`, `2=Interval` (Dec 30) |
+| `12` | `fan_mode` | `U06` | Fan mode | `enum` | `EcoMode (2)` | `A/B-verified` | `0=Daytime`, `1=Night`, `2=EcoMode`, `3=Pressure` (Dec 30) |
 | `13` | `aux_heater_comp_delay_min` | `U07` | Comp.delay | `uint16` (`min`) | `5 min` | `panel-matched` | Pending individual A/B test |
 | `14` | `aux_heater_ext_temp_setpoint` | `U07` | Ext.temp.setp. | `int16 × 0.1 °C` | `-15.0 °C` | `panel-matched` | Pending individual A/B test |
-| `15` | `pump_delta_temp_setpoint` | `U08` | Delta temp.set | `int16 × 0.1 °C` | `20.0 °C` | `panel-matched` | Pending individual A/B test |
+| `15` | `pump_delta_temp_setpoint` | `U08` | Delta temp.set | `int16 × 0.1 °C` | `20.0 °C` | `A/B-verified` | Tested `20.0 -> 20.1 -> 20.0 °C` with Pump auto enabled (Dec 30) |
 | `28` | `amb_temp_switch_setpoint` | `U10` | AmbTemp Switch Setp. | `int16 × 0.1 °C` | `15.0 °C` | `panel-matched` | Pending individual A/B test |
 | `29` | `amb_temp_switch_diff` | `U10` | Amb Temp.diff | `int16 × 0.1 °C` | `4.0 °C` | `panel-matched` | Pending individual A/B test |
-| `488` | `active_target_temp_candidate` | — | Active calculated target | `int16 × 0.1 °C` | `30.2 °C` | `telemetry-correlated` | Jumped `30.2 -> 35.7 -> 30.2 °C` on `U10` switch toggle |
+| `488` | `active_target_temp_candidate` | — | Active calculated target | `int16 × 0.1 °C` | `29.4 °C` | `panel-verified (RO)` | Read-only controller calculated setpoint displayed on Carel main screen (confirmed Dec 30; jumped `30.2 -> 35.7 -> 30.2 °C` on `U10` switch toggle) |
 
 ---
 
@@ -77,9 +77,9 @@ All 24 curve points are `int16 × 0.1 °C`. Note the non-contiguous upper tail b
 | **Cool (`U11`)** | 3 | `278` (`eco_cool_x3_temp`) | `30.0 °C` | `289` (`eco_cool_y3_temp`) | `12.0 °C` | `panel-matched` |
 | **Cool (`U11`)** | 4 | `279` (`eco_cool_x4_temp`) | `35.0 °C` | `290` (`eco_cool_y4_temp`) | `12.0 °C` | `panel-matched` |
 | **Heat (`U12`)** | 1 | `280` (`eco_heat_x1_temp`) | `-9.6 °C` | `291` (`eco_heat_y1_temp`) | `32.1 °C` | **`A/B-verified`** |
-| **Heat (`U12`)** | 2 | `281` (`eco_heat_x2_temp`) | `-2.5 °C` | `292` (`eco_heat_y2_temp`) | `31.3 °C` | `panel-matched` |
-| **Heat (`U12`)** | 3 | `282` (`eco_heat_x3_temp`) | `2.7 °C` | `293` (`eco_heat_y3_temp`) | `30.6 °C` | `panel-matched` |
-| **Heat (`U12`)** | 4 | `283` (`eco_heat_x4_temp`) | `9.6 °C` | **`337`** (`eco_heat_y4_temp`) | `29.9 °C` | `panel-matched` |
+| **Heat (`U12`)** | 2 | `281` (`eco_heat_x2_temp`) | `-2.5 °C` | `292` (`eco_heat_y2_temp`) | `31.3 °C` | `equiv-verified` |
+| **Heat (`U12`)** | 3 | `282` (`eco_heat_x3_temp`) | `2.7 °C` | `293` (`eco_heat_y3_temp`) | `30.6 °C` | **`A/B-verified`** |
+| **Heat (`U12`)** | 4 | `283` (`eco_heat_x4_temp`) | `9.6 °C` | **`337`** (`eco_heat_y4_temp`) | `29.9 °C` | **`A/B-verified`** |
 | **Hot Water (`U13`)** | 1 | `284` (`eco_hot_water_x1_temp`) | `0.0 °C` | `294` (`eco_hot_water_y1_temp`) | `36.9 °C` | `panel-matched` |
 | **Hot Water (`U13`)** | 2 | `285` (`eco_hot_water_x2_temp`) | `10.0 °C` | `295` (`eco_hot_water_y2_temp`) | `35.1 °C` | `panel-matched` |
 | **Hot Water (`U13`)** | 3 | `286` (`eco_hot_water_x3_temp`) | `19.8 °C` | `296` (`eco_hot_water_y3_temp`) | `32.0 °C` | `panel-matched` |
@@ -105,7 +105,7 @@ Both timers share an identical **28-register** `uint16` layout (14 ON hour/min p
 | Saturday | `228, 229` | `242, 243` | `442, 443` | `456, 457` |
 | Sunday | `230, 231` | `244, 245` | `444, 445` | `458, 459` |
 
-*(Bold addresses `220`, `432`, `440`, `446` are `A/B-verified`; remaining `TIMER1` entries are `panel-matched` and remaining `TIMER2` entries are `stride-inferred`.)*
+*(Bold addresses `218, 219, 220, 230, 231, 232, 245` on `TIMER1` and `432, 440, 446` on `TIMER2` are `A/B-verified`. All remaining `TIMER1` entries (`218..245`) are equivalence-verified from the Dec 30 boundary checks; remaining `TIMER2` entries are `stride-inferred`.)*
 
 ### 5.3 Timezone 1–4 Setpoints (`C105`–`C108`, `FC03@246..261`, stride 4)
 All temperature offsets/setpoints are `int16 × 0.1 °C`. Slot `+1` in each 4-register block (`247, 251, 255, 259`) is unused/reserved.
@@ -143,11 +143,9 @@ All temperature offsets/setpoints are `int16 × 0.1 °C`. Slot `+1` in each 4-re
 ## 7. Unconfirmed, Unknown & Missing Registers (Open Items)
 
 ### 7.1 Unconfirmed Enum Mappings
-- **`FC03@11` (`pump_work_mode`, `U05 Pump work`):** `0 = Normal` is confirmed and `0 -> 1 -> 0` was A/B-verified, but **which exact panel option corresponds to `1` (`Interval` vs `Demand`) and whether a `2` option exists** is unconfirmed.
-- **`FC03@0` (`work_mode`, `U00 Work mode select`):** `1 = Heating` and `4` (observed when `U10 AmbTemp Switch` was enabled) are confirmed; enum values for `Cooling`, `Hot Water`, `Heating + Hot Water`, and `Cooling + Hot Water` are unconfirmed.
-- **`FC03@12` (`fan_mode`, `U06 Fan mode`):** `2 = EcoMode` is panel-matched; enum values for `Normal`, `Night`, or other fan modes are unconfirmed.
 - **`FC03@217` (`unit_status_candidate`):** `1 = ON/Active` and `6 = OFF/Standby` are confirmed; other status codes (e.g., defrost, cooling, DHW, alarm/fault) are unconfirmed.
 - **`FC03@187` (`rtc_weekday`) & `FC03@473` (`antilegionella_weekday`):** `1 = Monday` is observed on both; Sunday encoding (`0` vs `7`) is unconfirmed.
+- *(Resolved Dec 30: `FC03@0` `work_mode` = `0:Cooling, 1:Heating, 2:Hot Water, 3:Hot Water + Cool, 4:Hot Water + Heat`; `FC03@11` `pump_work_mode` = `0:Normal, 1:Demand, 2:Interval`; `FC03@12` `fan_mode` = `0:Daytime, 1:Night, 2:EcoMode, 3:Pressure`.)*
 
 ### 7.2 Panel Parameters Not Yet Located in `FC01/FC03 0..500`
 - **`U06 Enable heater` (`Disable` on panel):** Initially suspected to be `FC01@47`, which was later A/B-proven to be `U05 Pump auto`. `U06 Enable heater` may live at `FC03@5` (currently `0`, between `U02` at `4` and `U03` at `6`) or another coil/register.
