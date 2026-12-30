@@ -768,13 +768,20 @@ registers:
     address: 0
     data_type: enum
     enum_values:
+      0: Cooling
       1: Heating
-      4: Auto / AmbTemp Switch (observed)
+      2: Hot Water
+      3: Hot Water + Cool
+      4: Hot Water + Heat
     group: config_mode
     poll_tier: slow
     verified: true
     source: panel-ab-verified-fw2325
-    notes: "A/B-verified Dec 28 on U00 (1=Heating, 4 observed when U10 AmbTemp Switch enabled); Cooling, Hot Water, Heat+HW, Cool+HW enum values unconfirmed."
+    notes: "A/B-verified Dec 30 on U00 (1 -> 0 -> 4 -> 3 -> 2 -> 1); all 5 modes confirmed."
+    write_policy:
+      enabled: true
+      allowed_values: [0, 1, 2, 3, 4]
+      side_effect_note: "System has no 3-way valve (D07) and runs Heat-only; avoid Cooling or DHW-only modes unless hardware changes."
 
   - key: heating_setpoint
     name: Heating Setpoint (U01)
@@ -842,9 +849,14 @@ registers:
     unit: "°C"
     group: config_setpoints
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U03 Cool and heat Temp.diff. (4.0 °C); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U03 (4.0 -> 4.1 -> 4.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: 1.0
+      max_value: 15.0
+      step: 0.1
 
   - key: cool_heat_stop_temp_diff
     name: Cool & Heat Stop Temp Differential (U03)
@@ -855,9 +867,14 @@ registers:
     unit: "°C"
     group: config_setpoints
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U03 Cool and heat Stop temp.diff. (2.5 °C); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U03 (2.5 -> 2.6 °C)."
+    write_policy:
+      enabled: true
+      min_value: 0.5
+      max_value: 10.0
+      step: 0.1
 
   - key: pid_kp
     name: PID Proportional Band Kp (U04)
@@ -868,9 +885,14 @@ registers:
     unit: "°C"
     group: config_setpoints
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U04 PID Kp (5.0 °C); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U04 (5.0 -> 5.1 -> 5.0 °C)."
+    write_policy:
+      enabled: true
+      min_value: 0.5
+      max_value: 20.0
+      step: 0.1
 
   - key: pid_integral_s
     name: PID Integral Time (U04)
@@ -881,9 +903,14 @@ registers:
     unit: s
     group: config_setpoints
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U04 PID Integral (200 s); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U04 (200 -> 201 -> 200 s)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 999
+      step: 1
 
   - key: pid_differential_s
     name: PID Differential Time (U04)
@@ -894,9 +921,14 @@ registers:
     unit: s
     group: config_setpoints
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U04 PID Differential (0 s); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U04 (0 -> 1 -> 0 s)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 999
+      step: 1
 
   - key: pump_work_mode
     name: Circulation Pump Work Mode (U05)
@@ -905,12 +937,17 @@ registers:
     data_type: enum
     enum_values:
       0: Normal
-      1: Interval / Demand (unconfirmed label)
+      1: Demand
+      2: Interval
     group: config_pump_fan
     poll_tier: slow
     verified: true
     source: panel-ab-verified-fw2325
-    notes: "A/B-verified Dec 28 on U05 (0 -> 1 -> 0); 0=Normal confirmed, exact panel label for 1 (Interval vs Demand) and whether 2 exists are unconfirmed."
+    notes: "A/B-verified Dec 30 on U05 (0 -> 1 -> 2 -> 0): 0=Normal, 1=Demand, 2=Interval."
+    write_policy:
+      enabled: true
+      allowed_values: [0, 1, 2]
+      side_effect_note: "Changes circulation pump D04 standby behavior (Normal=continuous 93 W, Demand/Interval reduces standby draw)."
 
   - key: fan_mode
     name: Fan Mode (U06)
@@ -918,12 +955,18 @@ registers:
     address: 12
     data_type: enum
     enum_values:
+      0: Daytime
+      1: Night
       2: EcoMode
+      3: Pressure
     group: config_pump_fan
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U06 Fan mode (2=EcoMode); other mode integers (Normal/Night/etc.) unconfirmed."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U06 (2 -> 1 -> 0 -> 3 -> 2): 0=Daytime, 1=Night, 2=EcoMode, 3=Pressure."
+    write_policy:
+      enabled: true
+      allowed_values: [0, 1, 2, 3]
 
   - key: aux_heater_comp_delay_min
     name: Heater Control Compressor Delay (U07)
@@ -960,9 +1003,15 @@ registers:
     unit: "°C"
     group: config_pump_fan
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U08 Delta temp.set (20.0 °C); pending individual ENTER-committed A/B test."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U08 (20.0 -> 20.1 -> 20.0 °C, tested with Pump auto enabled)."
+    write_policy:
+      enabled: true
+      min_value: 2.0
+      max_value: 30.0
+      step: 0.1
+      side_effect_note: "Applies only when Pump auto (FC01@47) is enabled; boiler-room pump is fixed 3-speed AC."
 
   - key: amb_temp_switch_setpoint
     name: Ambient Temp Switch Setpoint (U10)
@@ -1119,9 +1168,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 X1 (-9.6 °C)."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U12 X1 (-9.6 -> -9.5 -> -9.6 °C, signed int16)."
+    write_policy:
+      enabled: true
+      min_value: -30.0
+      max_value: 25.0
+      step: 0.1
 
   - key: eco_heat_x2_temp
     name: Eco Mode Heat AmbTemp X2 (U12)
@@ -1132,9 +1186,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 X2 (-2.5 °C)."
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside U12 X1 (280) and X4 (283) boundaries."
+    write_policy:
+      enabled: true
+      min_value: -30.0
+      max_value: 25.0
+      step: 0.1
 
   - key: eco_heat_x3_temp
     name: Eco Mode Heat AmbTemp X3 (U12)
@@ -1145,9 +1204,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 X3 (2.7 °C)."
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside U12 X1 (280) and X4 (283) boundaries."
+    write_policy:
+      enabled: true
+      min_value: -30.0
+      max_value: 25.0
+      step: 0.1
 
   - key: eco_heat_x4_temp
     name: Eco Mode Heat AmbTemp X4 (U12)
@@ -1158,9 +1222,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 X4 (9.6 °C)."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U12 X4 (9.6 -> 9.7 -> 9.6 °C)."
+    write_policy:
+      enabled: true
+      min_value: -30.0
+      max_value: 25.0
+      step: 0.1
 
   - key: eco_heat_y1_temp
     name: Eco Mode Heat Setpoint Y1 (U12)
@@ -1189,9 +1258,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 Y2 (31.3 °C)."
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside U12 Y1 (291) and Y3 (293) boundaries."
+    write_policy:
+      enabled: true
+      min_value: 15.0
+      max_value: 50.0
+      step: 0.1
 
   - key: eco_heat_y3_temp
     name: Eco Mode Heat Setpoint Y3 (U12)
@@ -1202,9 +1276,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 Y3 (30.6 °C)."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U12 Y3 (29.8 -> 29.9 -> 29.8 °C)."
+    write_policy:
+      enabled: true
+      min_value: 15.0
+      max_value: 50.0
+      step: 0.1
 
   - key: eco_heat_y4_temp
     name: Eco Mode Heat Setpoint Y4 (U12)
@@ -1215,9 +1294,14 @@ registers:
     unit: "°C"
     group: config_eco_curve
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
-    notes: "Matches U12 Y4 (29.9 °C); located in upper curve tail block (336..338)."
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on U12 Y4 (28.9 -> 29.0 -> 28.9 °C); non-contiguous upper curve tail block (336..338)."
+    write_policy:
+      enabled: true
+      min_value: 15.0
+      max_value: 50.0
+      step: 0.1
 
   - key: eco_hot_water_x1_temp
     name: Eco Mode Hot Water AmbTemp X1 (U13)
@@ -1340,8 +1424,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103 (6 -> 7 -> 6)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_mon_on_min
     name: TIMER1 Monday ON Minute (C103)
@@ -1352,8 +1442,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_tue_on_hour
     name: TIMER1 Tuesday ON Hour (C103)
@@ -1382,8 +1478,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_wed_on_hour
     name: TIMER1 Wednesday ON Hour (C103)
@@ -1394,8 +1496,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_wed_on_min
     name: TIMER1 Wednesday ON Minute (C103)
@@ -1406,8 +1514,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_thu_on_hour
     name: TIMER1 Thursday ON Hour (C103)
@@ -1418,8 +1532,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_thu_on_min
     name: TIMER1 Thursday ON Minute (C103)
@@ -1430,8 +1550,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_fri_on_hour
     name: TIMER1 Friday ON Hour (C103-1)
@@ -1442,8 +1568,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_fri_on_min
     name: TIMER1 Friday ON Minute (C103-1)
@@ -1454,8 +1586,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_sat_on_hour
     name: TIMER1 Saturday ON Hour (C103-1)
@@ -1466,8 +1604,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_sat_on_min
     name: TIMER1 Saturday ON Minute (C103-1)
@@ -1478,8 +1622,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 ON boundary checks (218..231)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_sun_on_hour
     name: TIMER1 Sunday ON Hour (C103-1)
@@ -1490,8 +1640,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103-1 (5 -> 6 -> 5)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_sun_on_min
     name: TIMER1 Sunday ON Minute (C103-1)
@@ -1502,8 +1658,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103-1 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_mon_off_hour
     name: TIMER1 Monday OFF Hour (C103)
@@ -1514,8 +1676,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103 (19 -> 20 -> 19)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_mon_off_min
     name: TIMER1 Monday OFF Minute (C103)
@@ -1526,8 +1694,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_tue_off_hour
     name: TIMER1 Tuesday OFF Hour (C103)
@@ -1538,8 +1712,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_tue_off_min
     name: TIMER1 Tuesday OFF Minute (C103)
@@ -1550,8 +1730,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_wed_off_hour
     name: TIMER1 Wednesday OFF Hour (C103)
@@ -1562,8 +1748,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_wed_off_min
     name: TIMER1 Wednesday OFF Minute (C103)
@@ -1574,8 +1766,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_thu_off_hour
     name: TIMER1 Thursday OFF Hour (C103)
@@ -1586,8 +1784,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_thu_off_min
     name: TIMER1 Thursday OFF Minute (C103)
@@ -1598,8 +1802,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_fri_off_hour
     name: TIMER1 Friday OFF Hour (C103-1)
@@ -1610,8 +1820,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_fri_off_min
     name: TIMER1 Friday OFF Minute (C103-1)
@@ -1622,8 +1838,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_sat_off_hour
     name: TIMER1 Saturday OFF Hour (C103-1)
@@ -1634,8 +1856,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_sat_off_min
     name: TIMER1 Saturday OFF Minute (C103-1)
@@ -1646,8 +1874,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   - key: timer1_sun_off_hour
     name: TIMER1 Sunday OFF Hour (C103-1)
@@ -1658,8 +1892,14 @@ registers:
     unit: h
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-equivalence-verified-fw2325
+    notes: "Equivalence-verified Dec 30 alongside TIMER1 OFF boundary checks (232..245)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 23
+      step: 1
 
   - key: timer1_sun_off_min
     name: TIMER1 Sunday OFF Minute (C103-1)
@@ -1670,8 +1910,14 @@ registers:
     unit: min
     group: config_schedules
     poll_tier: slow
-    verified: false
-    source: panel-matched-fw2325
+    verified: true
+    source: panel-ab-verified-fw2325
+    notes: "A/B-verified Dec 30 on C103-1 (0 -> 1 -> 0)."
+    write_policy:
+      enabled: true
+      min_value: 0
+      max_value: 59
+      step: 1
 
   # =========================================================================
   # Configuration — Schedules: TIMER2 C104/C104-1 (FC03 432..459)

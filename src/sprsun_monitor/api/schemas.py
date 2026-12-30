@@ -372,6 +372,7 @@ class SettingParamItem(BaseModel):
     value: int | float | bool | str | None = None
     unit: str | None = None
     enum_label: str | None = None
+    enum_values: dict[int, str] | None = None
     verification_status: VerificationStatus
     control_mode: ControlMode
     write_candidate: bool

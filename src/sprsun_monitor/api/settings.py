@@ -131,6 +131,7 @@ def _decode_param(
         else None
     )
     screen = _SCREENS_BY_KEY.get(reg.key)
+    enum_values = dict(reg.enum_values) if reg.enum_values is not None else None
 
     if override_value is not None:
         return SettingParamItem(
@@ -144,6 +145,7 @@ def _decode_param(
             value=override_value,
             unit=reg.unit,
             enum_label=None,
+            enum_values=enum_values,
             verification_status=status,
             control_mode=control_mode,
             write_candidate=write_candidate,
@@ -167,6 +169,7 @@ def _decode_param(
                 value=None,
                 unit=reg.unit,
                 enum_label=None,
+                enum_values=enum_values,
                 verification_status=status,
                 control_mode=control_mode,
                 write_candidate=write_candidate,
@@ -204,6 +207,7 @@ def _decode_param(
         value=value,
         unit=reg.unit,
         enum_label=enum_label,
+        enum_values=enum_values,
         verification_status=status,
         control_mode=control_mode,
         write_candidate=write_candidate,

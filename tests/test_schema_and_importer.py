@@ -40,8 +40,8 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
 
     verified = [r for r in reg_map.registers if r.verified]
     unverified = [r for r in reg_map.registers if not r.verified]
-    assert len(verified) == 56
-    assert len(unverified) == 119
+    assert len(verified) == 97
+    assert len(unverified) == 78
 
     # C101 controller RTC buffer (FC03 182..187) stays slow; hour/minute are A/B-verified.
     for rtc_key in ("rtc_year", "rtc_month", "rtc_day", "rtc_weekday"):
@@ -127,11 +127,28 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
         ("antilegionella_enable", FunctionCode.COILS, 109),
         ("work_mode", FunctionCode.HOLDING_REGISTERS, 0),
         ("heating_setpoint", FunctionCode.HOLDING_REGISTERS, 1),
+        ("cool_heat_temp_diff", FunctionCode.HOLDING_REGISTERS, 6),
+        ("cool_heat_stop_temp_diff", FunctionCode.HOLDING_REGISTERS, 7),
+        ("pid_kp", FunctionCode.HOLDING_REGISTERS, 8),
+        ("pid_integral_s", FunctionCode.HOLDING_REGISTERS, 9),
+        ("pid_differential_s", FunctionCode.HOLDING_REGISTERS, 10),
         ("pump_work_mode", FunctionCode.HOLDING_REGISTERS, 11),
+        ("fan_mode", FunctionCode.HOLDING_REGISTERS, 12),
+        ("pump_delta_temp_setpoint", FunctionCode.HOLDING_REGISTERS, 15),
+        ("timer1_mon_on_hour", FunctionCode.HOLDING_REGISTERS, 218),
+        ("timer1_mon_on_min", FunctionCode.HOLDING_REGISTERS, 219),
         ("timer1_tue_on_hour", FunctionCode.HOLDING_REGISTERS, 220),
+        ("timer1_sun_on_hour", FunctionCode.HOLDING_REGISTERS, 230),
+        ("timer1_sun_on_min", FunctionCode.HOLDING_REGISTERS, 231),
+        ("timer1_mon_off_hour", FunctionCode.HOLDING_REGISTERS, 232),
+        ("timer1_sun_off_min", FunctionCode.HOLDING_REGISTERS, 245),
         ("tz1_cooling_temp", FunctionCode.HOLDING_REGISTERS, 246),
         ("tz2_tank_temp", FunctionCode.HOLDING_REGISTERS, 253),
+        ("eco_heat_x1_temp", FunctionCode.HOLDING_REGISTERS, 280),
+        ("eco_heat_x4_temp", FunctionCode.HOLDING_REGISTERS, 283),
         ("eco_heat_y1_temp", FunctionCode.HOLDING_REGISTERS, 291),
+        ("eco_heat_y3_temp", FunctionCode.HOLDING_REGISTERS, 293),
+        ("eco_heat_y4_temp", FunctionCode.HOLDING_REGISTERS, 337),
         ("eco_hot_water_y4_temp", FunctionCode.HOLDING_REGISTERS, 338),
         ("timer2_mon_on_hour", FunctionCode.HOLDING_REGISTERS, 432),
         ("timer2_fri_on_hour", FunctionCode.HOLDING_REGISTERS, 440),
@@ -153,9 +170,9 @@ def test_registers_yaml_validates_verified_fw2325_and_candidates() -> None:
     for matched_cfg_key, expected_addr in (
         ("cooling_setpoint", 2),
         ("hot_water_setpoint", 3),
-        ("fan_mode", 12),
+        ("amb_temp_switch_setpoint", 28),
+        ("amb_temp_switch_diff", 29),
         ("eco_cool_y1_temp", 336),
-        ("eco_heat_y4_temp", 337),
     ):
         cfg_reg = reg_map.by_key(matched_cfg_key)
         assert cfg_reg is not None
@@ -514,10 +531,31 @@ def test_control_config_cli_config_and_live_allowlist(monkeypatch: pytest.Monkey
         "pump_auto_enable",
         "amb_temp_switch_enable",
         "antilegionella_enable",
+        "work_mode",
         "heating_setpoint",
+        "cool_heat_temp_diff",
+        "cool_heat_stop_temp_diff",
+        "pid_kp",
+        "pid_integral_s",
+        "pid_differential_s",
+        "pump_work_mode",
+        "fan_mode",
+        "pump_delta_temp_setpoint",
+        "eco_heat_x1_temp",
+        "eco_heat_x2_temp",
+        "eco_heat_x3_temp",
+        "eco_heat_x4_temp",
         "eco_heat_y1_temp",
+        "eco_heat_y2_temp",
+        "eco_heat_y3_temp",
+        "eco_heat_y4_temp",
         "eco_hot_water_y4_temp",
-        "timer1_tue_on_hour",
+        *(
+            f"timer1_{day}_{edge}_{unit}"
+            for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            for edge in ("on", "off")
+            for unit in ("hour", "min")
+        ),
         "timer2_mon_on_hour",
         "timer2_fri_on_hour",
         "timer2_mon_off_hour",
@@ -528,15 +566,15 @@ def test_control_config_cli_config_and_live_allowlist(monkeypatch: pytest.Monkey
         "tz2_heating_temp",
         "tz2_tank_temp",
     }
-    assert len(writable) == 21
+    assert len(writable) == 64
     assert {r.key for r in writable} == expected_keys
     for excluded in (
-        "work_mode",
-        "pump_work_mode",
         "antilegionella_temp_setpoint",
         "rtc_hour",
         "rtc_minute",
         "fw_version",
+        "cooling_setpoint",
+        "amb_temp_switch_setpoint",
     ):
         r = reg_map.by_key(excluded)
         assert r is not None and not r.is_writable

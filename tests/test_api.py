@@ -1152,7 +1152,7 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     legacy_coils = [False] * 60
     legacy_coils[40] = True
     legacy_hr = [0] * 51
-    legacy_hr[0] = 2  # unconfirmed enum code -> enum_label must fall back to None
+    legacy_hr[0] = 9  # unconfirmed enum code -> enum_label must fall back to None
     legacy_hr[1] = 285  # 28.5 C
     legacy_hr[14] = (-150) & 0xFFFF  # -15.0 C
     repo.settings_data = SettingsSnapshotData(
@@ -1182,7 +1182,7 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert "raw_fc03_eco_curves_276_296" in leg["missing_blocks"]
     pm_by_key = {p["key"]: p for p in leg["groups"]["power_mode"]}
     assert pm_by_key["unit_power_on"]["value"] is True
-    assert pm_by_key["work_mode"]["value"] == 2
+    assert pm_by_key["work_mode"]["value"] == 9
     assert pm_by_key["work_mode"]["enum_label"] is None
     assert leg["groups"]["curves_setpoints"]["heat"][0]["x_c"] is None
     assert leg["groups"]["curves_setpoints"]["active_target_temp_c"] == pytest.approx(30.2)
@@ -1241,9 +1241,8 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
     assert full["groups"]["clock_schedule"]["timer1"][0]["on_time"] == "06:00"
     assert full["groups"]["clock_schedule"]["timer1"][0]["off_time"] == "19:30"
     assert full["groups"]["clock_schedule"]["timer1"][0]["is_active"] is True
-    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is (
-        False
-    )
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_hour_param"]["write_candidate"] is True
+    assert full["groups"]["clock_schedule"]["timer1"][0]["on_min_param"]["write_candidate"] is True
     assert full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["key"] == (
         "timer1_tue_on_hour"
     )
@@ -1252,6 +1251,14 @@ def test_settings_endpoint_empty_legacy_full_and_float32_diff_enrichment() -> No
         full["groups"]["clock_schedule"]["timer1"][1]["on_hour_param"]["write_policy"]["enabled"]
         is True
     )
+    assert (
+        full["groups"]["clock_schedule"]["timer2"][1]["on_hour_param"]["write_candidate"] is False
+    )
+    pm_full = {p["key"]: p for p in full["groups"]["power_mode"]}
+    assert set(pm_full["work_mode"]["enum_values"].keys()) == {"0", "1", "2", "3", "4"}
+    ph_full = {p["key"]: p for p in full["groups"]["pump_hydraulics"]}
+    assert set(ph_full["pump_work_mode"]["enum_values"].keys()) == {"0", "1", "2"}
+    assert set(ph_full["fan_mode"]["enum_values"].keys()) == {"0", "1", "2", "3"}
     assert full["groups"]["clock_schedule"]["timezones"][0]["cooling_temp"]["value"] == (
         pytest.approx(1.0)
     )
