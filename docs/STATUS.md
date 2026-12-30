@@ -77,6 +77,16 @@
 
 ## 5. Implementation Journal
 
+### 2026-12-30 — Phase 4d Navigation, Single Sticky Header & Micro-Interactions Refactor
+
+- **Completed:** Refactored the zero-build static frontend (`api/static/{i18n.js,index.html,styles.css,app.js}`) to eliminate the double top bar and modernize desktop/mobile ergonomics with zero backend API, schema, or ECharts contract changes:
+  - Consolidated into a single `position: sticky; top: 0` translucent header with `backdrop-filter: blur(12px)`, hairline bottom border, pump title/status/live pill on the left (`Europe/Warsaw` removed from header and moved to `#status-pill` hover tooltip + Settings), and time-range presets (`6h`–`Sezon` + calendar popover `#range-popover`), icon-only Pause/Play toggle (`#pause-btn`), and spinning Refresh icon on the right.
+  - Added a collapsible desktop left sidebar (`64px` collapsed with CSS hover tooltips ↔ `224px` expanded with labels, persisted in `localStorage`) hosting the 5 views (`Przegląd`, `Energia`, `Zapychanie ΔT`, `Diagnostyka`, `Ustawienia`) with sliding active pill indicator, plus `PL | EN` and Light/Dark theme controls in the sidebar footer.
+  - Replaced the static `VI` badge inside the `Moc chwilowa i dziś` KPI card with an interactive segmented `VI | Direct` toggle synced with a new `Wygląd i interfejs` card in Settings (alongside synced `PL | EN`, Light/Dark theme, and timezone readout).
+  - On mobile (`< 768px`), hid the sidebar chrome and transformed navigation into a detached translucent floating oval pill bottom bar (`border-radius: 9999px`, `env(safe-area-inset-bottom)`) with glowing active pill highlight, and collapsed top-bar time ranges into a compact `[📅 24h ▾]` dropdown button.
+  - Added snappy `170ms cubic-bezier(0.2, 0.8, 0.2, 1)` hover (`scale(1.03)` on buttons/icons/pills, border/shadow highlight on cards without transforms on ECharts containers), press (`scale(0.96)`), and sliding indicator transitions.
+- **Verified:** `uv run ruff check src tests`, offline `uv run pytest` (113 passed, 6 integration deselected; incl. `test_static_assets.py`, `test_readonly_guard.py`, and new header/nav DOM assertions in `test_api.py`), and headless browser verification against an offline mock FastAPI server at `1440×900` and `375×812`. Browser checks caught and verified fixes for duplicate desktop `#range-dropdown-btn` specificity, leftover `#pause-btn` `min-width: 76px`, collapsed sidebar `PL | EN` vertical stacking, mobile title truncation, `Escape` popover dismissal, and `SVGElement.hidden` (`toggleAttribute("hidden", ...)`).
+
 ### 2026-12-29 — Phase 4c Control & Calibration UI (Offline + Browser Verified)
 
 - **Completed:** Implemented Phase 4c on `phase-4c/control-calibration-ui` across 5 atomic commits:
