@@ -67,26 +67,32 @@ uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
 Zero-build, **100% offline** frontend (vendored **Apache ECharts 5.6.0**, system/tabular font
 stack, inline SVGs, no external requests) with Polish default and live `PL | EN` switching:
 
-- **Live overview:** Graphite instrument console (dark default, persisted light theme), animated
-  series hydraulic schematic (impeller & flow direction reverse during defrost), live actuator
-  strip, collapsible refrigerant/EEV drawer, estimated COP / daily SCOP / Carnot ratio, current
-  Open-Meteo conditions with 48 h frost-risk forecast, and 3 synchronized charts (`Temperatures`,
-  `ΔT`, `Power & Modulation`).
-- **Energy:** Local-day kWh breakdown, active heating power vs. outdoor temperature, and daily
-  energy signature (`Total` / `Compressor` toggle).
+- **Live overview:** Graphite instrument console (dark default, persisted light theme) with a
+  single sticky translucent header, collapsible desktop sidebar / mobile floating pill bottom nav,
+  `Supply / Return & ΔT` KPI card with verified read-only active setpoint (`FC03@488`), interactive
+  `VI | Direct` toggle inside the power KPI card, animated series hydraulic schematic (impeller &
+  flow direction reverse during defrost), live actuator strip, collapsible refrigerant/EEV drawer,
+  estimated COP / daily SCOP / Carnot ratio, current Open-Meteo conditions with 48 h frost-risk
+  forecast, and 3 synchronized charts (`Temperatures`, `ΔT`, `Power & Modulation`).
+- **Energy:** Local-day kWh breakdown, monthly/yearly energy consumption & average outdoor
+  temperature combo chart (`GET /api/v1/energy/calendar`, Open-Meteo with clean `B3` fallback),
+  active heating power vs. outdoor temperature, and daily energy signature (`Total` / `Compressor`
+  toggle).
 - **Fouling ΔT:** Seasonal steady-state median `ΔT` trend across calibrated compressor power bands
   (excludes defrost and 3-min post-defrost soak).
 - **Diagnostics:** EW11/poller latency & retry stats, relay timelines, error log, slow-tier config
   snapshot diffs, and read-only active `power_calibration` view.
 - **Settings (`Ustawienia`):** Carel configuration snapshot (`GET /api/v1/settings`) grouped into 6
-  sections with verification badges, interactive `U12` Eco heating curve with live `B3` operating
-  point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual boiler-room notes,
-  **Control Status & allowlist-gated Modbus Edit Mode** (64 verified `FC05`/`FC06` controls incl.
-  `work_mode`/`pump_work_mode`/`fan_mode` enums, `U03` hysteresis, `U04` PID, `U08` pump ΔT,
-  `U12` Eco heat curve `X/Y`, `TIMER1` `HH:MM`, consolidated preview/confirm modal, sequential
-  runner, `Dry run` toggle), **independent DB Power & COP Calibration editor** (all 16 fields with
-  local diff confirmation modal and `409` reload), and a collapsible **Control Queue & Audit**
-  drawer (auto-refreshes on open).
+  sections with verification badges, **3-mode interactive draggable Eco curve editor** (`U12`
+  Heating / `U11` Cooling / `U13` DHW with live `B3` operating point marker and two-way sync to
+  `P1–P4` inputs in Edit Mode), 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual
+  boiler-room notes, **Control Status & allowlist-gated Modbus Edit Mode** (64 verified `FC05`/`FC06`
+  controls incl. `work_mode`/`pump_work_mode`/`fan_mode` enums, `U03` hysteresis, `U04` PID, `U08`
+  pump ΔT, `U12` Eco heat curve `X/Y`, `TIMER1` `HH:MM`, consolidated preview/confirm modal,
+  sequential runner, `Dry run` toggle), **independent DB Power & COP Calibration editor** (all 16
+  fields with local diff confirmation modal and `409` reload), synced **Appearance & Interface**
+  card (`PL | EN`, Light/Dark theme, `VI | Direct`, timezone), and a collapsible **Control Queue &
+  Audit** drawer (auto-refreshes on open).
 
 ## Virtual Power Calibration
 
