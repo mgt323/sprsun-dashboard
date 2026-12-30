@@ -81,10 +81,12 @@ stack, inline SVGs, no external requests) with Polish default and live `PL | EN`
 - **Settings (`Ustawienia`):** Carel configuration snapshot (`GET /api/v1/settings`) grouped into 6
   sections with verification badges, interactive `U12` Eco heating curve with live `B3` operating
   point marker, 7-day `TIMER1`/`TIMER2` matrix, `Timezone 1–4` setpoints, manual boiler-room notes,
-  **Control Status & allowlist-gated Modbus Edit Mode** (21 verified `FC05`/`FC06` controls,
-  consolidated preview/confirm modal, sequential runner, `Dry run` toggle), **independent DB Power &
-  COP Calibration editor** (all 16 fields with local diff confirmation modal and `409` reload), and
-  a collapsible **Control Queue & Audit** drawer.
+  **Control Status & allowlist-gated Modbus Edit Mode** (64 verified `FC05`/`FC06` controls incl.
+  `work_mode`/`pump_work_mode`/`fan_mode` enums, `U03` hysteresis, `U04` PID, `U08` pump ΔT,
+  `U12` Eco heat curve `X/Y`, `TIMER1` `HH:MM`, consolidated preview/confirm modal, sequential
+  runner, `Dry run` toggle), **independent DB Power & COP Calibration editor** (all 16 fields with
+  local diff confirmation modal and `409` reload), and a collapsible **Control Queue & Audit**
+  drawer (auto-refreshes on open).
 
 ## Virtual Power Calibration
 
@@ -140,6 +142,6 @@ uv run pytest -m integration -v
 | **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
 | **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Done (merged / PR #11) |
-| **4d — UI Upgrade & Settings Extension** | Mobile/UX polish, auto-refresh on audit drawer open, expanded verified register allowlist (Tier 1/2 incl. `U12` Eco curve, `TIMER1`, `U03` hysteresis, `U04` PID, `U05` pump mode & enum `<select>` support) | In progress |
+| **4d — UI Upgrade & Settings Extension** | Audit drawer auto-refresh, expanded verified register allowlist (`64` writable / `97` verified incl. `U12` Eco curve `X/Y`, `TIMER1` `HH:MM`, `U03` hysteresis, `U04` PID, `U08` pump ΔT, and `work_mode`/`pump_work_mode`/`fan_mode` enum `<select>` support) | Offline-verified (ready for scoped `api` + `poller` deploy) |
 | **4e — Indoor Sensor (`tinytuya`)** | Local LAN indoor temperature/humidity sensor ingestion via `tinytuya`, storage/API extensions, and UI integration for room comfort context & Phase 5 tuning | Planned |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
