@@ -822,6 +822,10 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="settings-lang-group"' in index_res.text
     assert 'id="settings-theme-group"' in index_res.text
     assert 'id="settings-model-group"' in index_res.text
+    assert 'id="eco-curve-mode-group"' in index_res.text
+    assert 'id="eco-curve-points-list"' in index_res.text
+    assert 'id="eco-curve-drag-tooltip"' in index_res.text
+    assert 'id="table-settings-curves"' not in index_res.text
     assert 'id="tz-pill"' not in index_res.text
     assert 'class="controls-bar"' not in index_res.text
     kpi_power_section = index_res.text.split('id="kpi-power"', 1)[1].split("</article>", 1)[0]
