@@ -170,9 +170,12 @@
       <article class="kpi-card" id="kpi-hydraulics">
         <div class="kpi-label">
           <span data-i18n="kpi.hydraulicsLabel">Zasilanie / Powrót i ΔT</span>
-          <span class="badge kpi-setpoint-badge" id="kpi-setpoint-badge" data-i18n-title="kpi.setpointTitle" title="Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)">Zadana: —</span>
+          <span class="kpi-setpoint-label" data-i18n="kpi.setpointLabel" data-i18n-title="kpi.setpointTitle" title="Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)">Zadana</span>
         </div>
-        <div class="kpi-primary" id="kpi-b2-b1">—</div>
+        <div class="kpi-primary kpi-primary-split">
+          <span id="kpi-b2-b1">—</span>
+          <span class="kpi-setpoint-val" id="kpi-setpoint-val" data-i18n-title="kpi.setpointTitle" title="Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)">—</span>
+        </div>
         <div class="kpi-sub" id="kpi-delta-t">ΔT: —</div>
       </article>
 

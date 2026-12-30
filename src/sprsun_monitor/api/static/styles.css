@@ -1032,7 +1032,7 @@ summary:focus-visible {
 /* Live KPI Strip — Hairline-ruled instrument cells */
 .kpi-strip {
   display: grid;
-  grid-template-columns: 1.15fr 1.15fr 1fr 1fr;
+  grid-template-columns: 1.35fr 1.1fr 0.95fr 1fr;
   margin-bottom: var(--gap);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1056,21 +1056,22 @@ summary:focus-visible {
   gap: 4px 8px;
 }
 
-.kpi-setpoint-badge {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  box-shadow: 0 0 12px rgba(78, 184, 168, 0.16);
+.kpi-primary-split {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
 }
 
-:root[data-theme="light"] .kpi-setpoint-badge {
-  box-shadow: 0 1px 4px rgba(15, 118, 110, 0.14);
+.kpi-setpoint-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.kpi-setpoint-val {
+  color: var(--accent);
+  white-space: nowrap;
 }
 
 .kpi-card + .kpi-card {
@@ -2219,11 +2220,6 @@ summary:focus-visible {
   }
   .kpi-card {
     padding: 12px 14px;
-  }
-  .kpi-setpoint-badge {
-    height: 24px;
-    padding: 0 8px;
-    font-size: 12px;
   }
   .kpi-primary {
     font-size: clamp(16px, 4.4vw, 20px);

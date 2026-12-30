@@ -767,7 +767,7 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Aktualny stan pompy ciepła",
     "kpi.hydraulicsLabel": "Zasilanie / Powrót i ΔT",
-    "kpi.setpointBadge": "Zadana: {value}",
+    "kpi.setpointLabel": "Zadana",
     "kpi.setpointTitle": "Aktualna temperatura zadana obliczona przez sterownik (tylko do odczytu)",
     "kpi.dhwLabel": "Zasobnik CWU",
     "kpi.dhwDiff": "CWU − Zasilanie: {value}",
@@ -1300,7 +1300,7 @@ const MESSAGES = {
 
     "kpi.sectionAria": "Live heat pump snapshot",
     "kpi.hydraulicsLabel": "Supply / Return & ΔT",
-    "kpi.setpointBadge": "Setpoint: {value}",
+    "kpi.setpointLabel": "Setpoint",
     "kpi.setpointTitle": "Current active setpoint calculated by the controller (read-only)",
     "kpi.dhwLabel": "DHW Tank",
     "kpi.dhwDiff": "DHW − Supply: {value}",

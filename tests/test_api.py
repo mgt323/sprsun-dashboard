@@ -829,7 +829,7 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="tz-pill"' not in index_res.text
     assert 'class="controls-bar"' not in index_res.text
     kpi_hydraulics = index_res.text.split('id="kpi-hydraulics"', 1)[1].split("</article>", 1)[0]
-    assert 'id="kpi-setpoint-badge"' in kpi_hydraulics
+    assert 'id="kpi-setpoint-val"' in kpi_hydraulics
     kpi_power_section = index_res.text.split('id="kpi-power"', 1)[1].split("</article>", 1)[0]
     assert 'id="model-group"' in kpi_power_section
     assert "/static/vendor/echarts.min.js?v=5.6.0" in index_res.text

@@ -481,8 +481,8 @@ function renderLiveKpis(live) {
     }
     $("kpi-b2-b1").textContent = "—";
     $("kpi-delta-t").textContent = "ΔT: —";
-    const spEmpty = $("kpi-setpoint-badge");
-    if (spEmpty) spEmpty.textContent = t("kpi.setpointBadge", { value: "—" });
+    const spEmpty = $("kpi-setpoint-val");
+    if (spEmpty) spEmpty.textContent = "—";
     if (b8Val) b8Val.textContent = "—";
     if (dhwTrend) {
       dhwTrend.textContent = "";
@@ -552,11 +552,9 @@ function renderLiveKpis(live) {
 
   $("kpi-b2-b1").textContent = `${formatUnit(temps.outlet_temp_c, 1, "°C")} / ${formatUnit(temps.inlet_temp_c, 1, "°C")}`;
   $("kpi-delta-t").textContent = `ΔT: ${formatUnit(temps.delta_t_c, 1, "K")}`;
-  const spBadge = $("kpi-setpoint-badge");
-  if (spBadge) {
-    spBadge.textContent = t("kpi.setpointBadge", {
-      value: formatUnit(cand.active_target_temp_candidate, 1, "°C"),
-    });
+  const spVal = $("kpi-setpoint-val");
+  if (spVal) {
+    spVal.textContent = formatUnit(cand.active_target_temp_candidate, 1, "°C");
   }
 
   // Highlight B8 - B2 > 0.5 C tank-bleed ONLY when circulation is active (pump_output_pct > 0)
