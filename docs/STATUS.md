@@ -77,6 +77,15 @@
 
 ## 5. Implementation Journal
 
+### 2026-12-30 — Phase 4d Interactive Eco Heating Curve Editor (3-Mode Switcher & Drag-and-Drop)
+
+- **Completed:** Upgraded the `"Krzywa grzewcza Eco i nastawy bazowe"` (`#settings-curves-card`) section across `api/static/{i18n.js,index.html,styles.css,charts.js,settings.js,app.js}` with zero backend API, schema, or write-gate changes:
+  - Added a mode-tinted 3-way segmented switcher (`Grzanie (U12)` / `Chłodzenie (U11)` / `CWU (U13)`) updating the ECharts curve, color theme (`--hot` / `--cold` / `--series-dhw`), axis bounds, live operating point visibility, and the active `P1–P4` editor panel.
+  - Added interactive ECharts `graphic` draggable handles (`r: 20` touch/mouse hit area, glowing `r: 9` circle, `grab`/`grabbing`/`ns-resize` cursors, hover scale + glow, live floating `#eco-curve-drag-tooltip`) strictly tied to the existing Modbus Edit Mode, keeping points non-draggable when Edit Mode is OFF or registers are read-only (`RO` pills on Cooling `U11` and `CWU P1–P3`; `Y↕` vertical-only drag on `CWU P4`).
+  - Wired two-way sync between chart dragging (with step snapping, register min/max clamping, monotonic `P1.x < P2.x < P3.x < P4.x` ordering, and locked axis bounds during drag) and the `P1–P4` numeric inputs (instant chart update on valid input), delegating curve rendering solely to `settingsCtrl` so drafts/mode persist across refreshes, `PL <-> EN`, and theme switches.
+  - Fixed legend / `Zadana (°C)` Y-axis overlap (`grid.top: 56`, top-right legend, `axisLine.onZero: false` left-aligned Y-axis title) and replaced the cramped scrollable 5-column `#table-settings-curves` with a spacious 4-row vertical `.curve-points-list` with zero horizontal overflow or mid-word wrapping on desktop and mobile.
+- **Verified:** `uv run ruff check src tests`, offline `uv run pytest` (114 passed, 6 integration deselected; incl. `test_static_assets.py`, `test_readonly_guard.py`, and new Eco curve DOM assertions in `test_api.py`), and headless browser verification against an offline mock FastAPI server at `1440×900` and `375×812` confirming mode switching, direct canvas drag updating `P1` inputs (`-9.6 → -8.6`, `32.1 → 31.1`) and `#btn-modbus-save` count, input→chart sync, Cooling `RO` lock, `CWU P4` `Y↕` partial edit, Cancel restore, zero overlap, zero horizontal page overflow, and zero console/network errors.
+
 ### 2026-12-30 — Phase 4d Settings Extension: 64 Writable Controls, Enums, Dual Curve/Timer Editing & Audit Auto-Refresh
 
 - **Completed:** Implemented the Settings Extension portion of Phase 4d on `phase-4d/ui-upgrade-settings-extension` across 4 atomic commits:
