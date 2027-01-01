@@ -1,0 +1,69 @@
+# Auxiliary local LAN devices (Tuya Protocol 3.3, strictly read-only in Phase 4e).
+# ZERO SECRETS HERE: local keys are loaded from environment variables named by `key_env`
+# via `env_file: .env` (never shell-interpolated in docker-compose.yml).
+version: 1
+
+devices:
+  - device_key: indoor_thermostat
+    name: "Indoor Thermostat (Moes BHT-002)"
+    role: indoor_thermostat
+    driver: tuya_local
+    ip: "192.168.0.78"
+    tuya_device_id: "7280071630839891b47c"
+    version: 3.3
+    key_env: SPRSUN_AUX_KEY_INDOOR_THERMOSTAT
+    stale_threshold_s: 300.0
+    # Note: Tuya cloud metadata scale is wrong for BHT-002; live panel confirmed ÷ 2.
+    dps_map:
+      temp_c:
+        dps: "3"
+        scale_divisor: 2.0
+        value_type: float
+      setpoint_c:
+        dps: "2"
+        scale_divisor: 2.0
+        value_type: float
+      switch_on:
+        dps: "1"
+        value_type: bool
+      is_heating:
+        dps: "104"
+        value_type: bool
+    extra_dps:
+      mode: "4"
+      eco: "5"
+      child_lock: "6"
+      output_active: "104"
+
+  - device_key: dhw_heater_plug
+    name: "DHW Immersion Heater Plug (LSP-16DL)"
+    role: dhw_heater_plug
+    driver: tuya_local
+    ip: "192.168.0.244"
+    tuya_device_id: "bf3a616941b177714fwtdy"
+    version: 3.3
+    key_env: SPRSUN_AUX_KEY_DHW_HEATER_PLUG
+    stale_threshold_s: 300.0
+    # Only the 2 kW DHW immersion heater is connected to this plug.
+    # Idle/BL0937 noise observed at 12.9-17.6 W (58-95 mA).
+    # Determine is_heating strictly from power_w >= heating_threshold_w (NOT switch_on).
+    heating_threshold_w: 500.0
+    active_power_min_w: 50.0
+    dps_map:
+      switch_on:
+        dps: "1"
+        value_type: bool
+      current_ma:
+        dps: "18"
+        scale_divisor: 1.0
+        value_type: float
+      power_w:
+        dps: "19"
+        scale_divisor: 10.0
+        value_type: float
+      voltage_v:
+        dps: "20"
+        scale_divisor: 10.0
+        value_type: float
+    extra_dps:
+      add_ele: "17"

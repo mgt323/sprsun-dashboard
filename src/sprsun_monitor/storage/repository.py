@@ -25,6 +25,8 @@ from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.migrator import MigrationRunner
 from sprsun_monitor.storage.models import (
     AuditEventType,
+    AuxDeviceReadingRow,
+    AuxPollDiagnosticRow,
     CommandStatus,
     ConfigSnapshotRow,
     ControlAuditRow,
@@ -112,6 +114,22 @@ INSERT INTO config_snapshots (
     poll_latency_ms, recovered_retries
 ) VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (ts, reason) DO NOTHING
+"""
+
+_INSERT_AUX_READING_SQL = """
+INSERT INTO aux_device_readings (
+    ts, device_key, role,
+    temp_c, setpoint_c, humidity_pct,
+    power_w, voltage_v, current_ma,
+    switch_on, is_heating, raw_dps
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (ts, device_key) DO NOTHING
+"""
+
+_INSERT_AUX_DIAG_SQL = """
+INSERT INTO aux_poll_diagnostics (
+    ts, device_key, ok, latency_ms, error_message
+) VALUES (%s, %s, %s, %s, %s)
 """
 
 _BASIS_AND_COUNT_COLUMNS = """
@@ -1183,6 +1201,49 @@ class StorageRepository:
             return len(valid_rows)
 
         return int(self._run_db(_op))
+
+    def persist_aux_cycle(
+        self,
+        readings: Sequence[AuxDeviceReadingRow],
+        diagnostics: Sequence[AuxPollDiagnosticRow],
+    ) -> None:
+        """Persist one auxiliary polling cycle (readings + diagnostics) transactionally."""
+        if not readings and not diagnostics:
+            return
+
+        def _op(conn: Any) -> None:
+            with conn.transaction(), conn.cursor() as cur:
+                for row in readings:
+                    cur.execute(
+                        _INSERT_AUX_READING_SQL,
+                        (
+                            _ensure_utc(row.ts),
+                            row.device_key,
+                            row.role,
+                            row.temp_c,
+                            row.setpoint_c,
+                            row.humidity_pct,
+                            row.power_w,
+                            row.voltage_v,
+                            row.current_ma,
+                            row.switch_on,
+                            row.is_heating,
+                            Jsonb(row.raw_dps),
+                        ),
+                    )
+                for diag in diagnostics:
+                    cur.execute(
+                        _INSERT_AUX_DIAG_SQL,
+                        (
+                            _ensure_utc(diag.ts),
+                            diag.device_key,
+                            diag.ok,
+                            diag.latency_ms,
+                            diag.error_message,
+                        ),
+                    )
+
+        self._run_db(_op)
 
     def recover_interrupted_commands(self, now_utc: datetime) -> int:
         """Unconditionally mark leftover `executing` commands as `failed_interrupted`."""

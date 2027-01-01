@@ -553,3 +553,69 @@ class EnergyCalendarReport(BaseModel):
     total_kwh: float = 0.0
     avg_outdoor_temp_c: float | None = None
     buckets: list[EnergyCalendarBucket] = Field(default_factory=list)
+
+
+# =========================================================================
+# Phase 4e Auxiliary LAN Device Contracts
+# =========================================================================
+
+
+class AuxDeviceReadingRow(BaseModel):
+    """One persisted row matching `aux_device_readings`."""
+
+    ts: datetime
+    device_key: str
+    role: str
+    temp_c: float | None = None
+    setpoint_c: float | None = None
+    humidity_pct: float | None = None
+    power_w: float | None = None
+    voltage_v: float | None = None
+    current_ma: float | None = None
+    switch_on: bool | None = None
+    is_heating: bool | None = None
+    raw_dps: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuxPollDiagnosticRow(BaseModel):
+    """One persisted row matching `aux_poll_diagnostics`."""
+
+    ts: datetime
+    device_key: str
+    ok: bool
+    latency_ms: float | None = None
+    error_message: str | None = None
+
+
+class AuxDeviceLiveState(BaseModel):
+    """Latest reading paired with latest poll diagnostic for one auxiliary device."""
+
+    device_key: str
+    latest_reading: AuxDeviceReadingRow | None = None
+    last_diagnostic: AuxPollDiagnosticRow | None = None
+
+
+class AuxHistoryBucketRow(BaseModel):
+    """Time-bucketed or raw auxiliary reading point for chart overlays."""
+
+    ts: datetime
+    device_key: str
+    role: str
+    indoor_temp_c: float | None = None
+    setpoint_c: float | None = None
+    humidity_pct: float | None = None
+    power_w: float | None = None
+    voltage_v: float | None = None
+    current_ma: float | None = None
+    is_heating: bool | None = None
+    sample_count: int = 1
+
+
+class DhwHeaterEnergyStats(BaseModel):
+    """Trapezoidal energy accounting for the independent DHW immersion heater plug."""
+
+    dhw_heater_kwh: float | None = None
+    dhw_heater_active_hours: float | None = None
+    dhw_heater_cycles: int | None = None
+    dhw_heater_peak_w: float | None = None
+    sample_count: int = 0

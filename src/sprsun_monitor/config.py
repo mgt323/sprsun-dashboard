@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import yaml
+from dotenv import dotenv_values
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -278,6 +283,138 @@ class CliConfig(BaseSettings):
     )
 
     api_url: str = "http://127.0.0.1:8080"
+
+
+class AuxDpsFieldSpec(BaseModel):
+    """Single Tuya DPS-to-column mapping specification."""
+
+    dps: str
+    scale_divisor: float = Field(default=1.0, gt=0.0)
+    value_type: Literal["float", "bool"] = "float"
+
+
+class AuxDeviceConfig(BaseModel):
+    """Declarative configuration for a single local LAN auxiliary device (zero secrets)."""
+
+    device_key: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    driver: Literal["tuya_local"] = "tuya_local"
+    ip: str = Field(min_length=1)
+    tuya_device_id: str = Field(min_length=1)
+    version: float = Field(default=3.3, gt=0.0)
+    key_env: str = Field(min_length=1)
+    stale_threshold_s: float = Field(default=300.0, gt=0.0)
+    heating_threshold_w: float | None = Field(default=None, ge=0.0)
+    active_power_min_w: float = Field(default=50.0, ge=0.0)
+    dps_map: dict[str, AuxDpsFieldSpec] = Field(default_factory=dict)
+    extra_dps: dict[str, str] = Field(default_factory=dict)
+
+
+class AuxDevicesConfig(BaseModel):
+    """Root schema for `config/aux_devices.yaml`."""
+
+    version: int = 1
+    devices: list[AuxDeviceConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_unique_keys(self) -> AuxDevicesConfig:
+        seen: set[str] = set()
+        for dev in self.devices:
+            if dev.device_key in seen:
+                raise ValueError(f"Duplicate aux device_key: {dev.device_key!r}")
+            seen.add(dev.device_key)
+        return self
+
+    def get_by_key(self, device_key: str) -> AuxDeviceConfig | None:
+        for dev in self.devices:
+            if dev.device_key == device_key:
+                return dev
+        return None
+
+    def get_by_role(self, role: str) -> list[AuxDeviceConfig]:
+        return [dev for dev in self.devices if dev.role == role]
+
+
+def load_aux_devices(path: Path) -> AuxDevicesConfig:
+    """Load and validate `config/aux_devices.yaml`."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if raw is None:
+        return AuxDevicesConfig()
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping in aux devices config {path}")
+    return AuxDevicesConfig.model_validate(raw)
+
+
+def resolve_aux_device_key(
+    device: AuxDeviceConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+    env_file: Path | None = Path(".env"),
+) -> tuple[str | None, list[str]]:
+    """Resolve a Tuya local_key from env without shell interpolation or leaking secrets.
+
+    Returns ``(key_or_none, warnings)``. Any non-16-char key emits a clean warning
+    catching accidental quoting issues in `.env`.
+    """
+    warnings: list[str] = []
+    source = os.environ if environ is None else environ
+    value = source.get(device.key_env)
+
+    if (
+        (value is None or value == "")
+        and environ is None
+        and env_file is not None
+        and env_file.is_file()
+    ):
+        parsed = dotenv_values(env_file, interpolate=False)
+        raw_env = parsed.get(device.key_env)
+        if raw_env is not None:
+            value = raw_env
+
+    if not value:
+        warnings.append(f"Missing environment variable {device.key_env} for {device.device_key}")
+        return (None, warnings)
+
+    if len(value) != 16:
+        warnings.append(
+            f"Key {device.key_env} for {device.device_key} has length {len(value)} "
+            "(expected 16 characters; check .env quoting for special characters like `, <, $)"
+        )
+    return (value, warnings)
+
+
+def redact_secrets(text: str, secrets: Sequence[str | None]) -> str:
+    """Replace any occurrence of non-empty secret values in `text` with `[REDACTED]`."""
+    redacted = text
+    for secret in secrets:
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
+
+
+class AuxConfig(BaseSettings):
+    """Phase 4e auxiliary LAN device polling settings (`SPRSUN_AUX_*`)."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPRSUN_AUX_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    enabled: bool = True
+    devices_path: Path = Path("config/aux_devices.yaml")
+    poll_interval_s: float = Field(default=60.0, gt=0.0, le=3600.0)
+    socket_timeout_s: float = Field(default=4.0, gt=0.0, le=60.0)
+    max_retries: int = Field(default=2, ge=0, le=10)
+    stale_threshold_s: float = Field(default=300.0, gt=0.0)
+    heartbeat_path: Path | None = None
+
+    @field_validator("heartbeat_path", mode="before")
+    @classmethod
+    def _normalize_heartbeat_path(cls, value: object) -> object:
+        return _empty_path_to_none(value)
 
 
 class ScanRange(BaseModel):

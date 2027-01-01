@@ -19,12 +19,17 @@ from sprsun_monitor.energy.state import FC02_D03_DEFROST_BIT
 from sprsun_monitor.storage.models import (
     ActivePowerBucketPoint,
     AuditEventType,
+    AuxDeviceLiveState,
+    AuxDeviceReadingRow,
+    AuxHistoryBucketRow,
+    AuxPollDiagnosticRow,
     CommandStatus,
     ConfigSnapshotRow,
     ControlAuditRow,
     ControlCommandRow,
     ControlQueueSummary,
     DailySignaturePoint,
+    DhwHeaterEnergyStats,
     DiagnosticsBucketRow,
     DiagnosticsReport,
     DiagnosticsSummary,
@@ -1842,5 +1847,304 @@ class ReadOnlyStorageRepository:
                     return [_control_audit_row_from_db(r) for r in cur.fetchall()]
             except psycopg.errors.UndefinedTable:
                 return []
+
+        return self._run_db(_op)
+
+    def fetch_aux_live(
+        self,
+        device_keys: Sequence[str] | None = None,
+    ) -> dict[str, AuxDeviceLiveState]:
+        """Fetch latest reading and latest diagnostic per aux device (safe pre-migration-004)."""
+        keys_filter = list(device_keys) if device_keys is not None else None
+
+        def _op(conn: Any) -> dict[str, AuxDeviceLiveState]:
+            if keys_filter is not None and len(keys_filter) == 0:
+                return {}
+            states: dict[str, AuxDeviceLiveState] = {}
+            try:
+                with conn.cursor() as cur:
+                    if keys_filter is not None:
+                        cur.execute(
+                            """
+                            SELECT DISTINCT ON (device_key)
+                                ts, device_key, role,
+                                temp_c, setpoint_c, humidity_pct,
+                                power_w, voltage_v, current_ma,
+                                switch_on, is_heating, raw_dps
+                            FROM aux_device_readings
+                            WHERE device_key = ANY(%s)
+                            ORDER BY device_key, ts DESC
+                            """,
+                            (keys_filter,),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            SELECT DISTINCT ON (device_key)
+                                ts, device_key, role,
+                                temp_c, setpoint_c, humidity_pct,
+                                power_w, voltage_v, current_ma,
+                                switch_on, is_heating, raw_dps
+                            FROM aux_device_readings
+                            ORDER BY device_key, ts DESC
+                            """
+                        )
+                    for row in cur.fetchall():
+                        d_key = str(row[1])
+                        reading = AuxDeviceReadingRow(
+                            ts=_ensure_utc(row[0]),
+                            device_key=d_key,
+                            role=str(row[2]),
+                            temp_c=_opt_float(row[3]),
+                            setpoint_c=_opt_float(row[4]),
+                            humidity_pct=_opt_float(row[5]),
+                            power_w=_opt_float(row[6]),
+                            voltage_v=_opt_float(row[7]),
+                            current_ma=_opt_float(row[8]),
+                            switch_on=_opt_bool(row[9]),
+                            is_heating=_opt_bool(row[10]),
+                            raw_dps=dict(row[11] or {}),
+                        )
+                        states[d_key] = AuxDeviceLiveState(
+                            device_key=d_key,
+                            latest_reading=reading,
+                        )
+
+                    if keys_filter is not None:
+                        cur.execute(
+                            """
+                            SELECT DISTINCT ON (device_key)
+                                ts, device_key, ok, latency_ms, error_message
+                            FROM aux_poll_diagnostics
+                            WHERE device_key = ANY(%s)
+                            ORDER BY device_key, ts DESC, id DESC
+                            """,
+                            (keys_filter,),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            SELECT DISTINCT ON (device_key)
+                                ts, device_key, ok, latency_ms, error_message
+                            FROM aux_poll_diagnostics
+                            ORDER BY device_key, ts DESC, id DESC
+                            """
+                        )
+                    for row in cur.fetchall():
+                        d_key = str(row[1])
+                        diag = AuxPollDiagnosticRow(
+                            ts=_ensure_utc(row[0]),
+                            device_key=d_key,
+                            ok=bool(row[2]),
+                            latency_ms=_opt_float(row[3]),
+                            error_message=str(row[4]) if row[4] is not None else None,
+                        )
+                        if d_key in states:
+                            states[d_key] = states[d_key].model_copy(
+                                update={"last_diagnostic": diag}
+                            )
+                        else:
+                            states[d_key] = AuxDeviceLiveState(
+                                device_key=d_key,
+                                last_diagnostic=diag,
+                            )
+                return states
+            except psycopg.errors.UndefinedTable:
+                return {}
+
+        return self._run_db(_op)
+
+    def query_aux_history(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        device_key: str | None = None,
+        role: str | None = None,
+        bucket_minutes: int = 1,
+    ) -> list[AuxHistoryBucketRow]:
+        """Query raw or time-bucketed auxiliary device history (returns [] pre-004)."""
+        if bucket_minutes < 1 or bucket_minutes > 1440:
+            raise ValueError(f"bucket_minutes must be within 1..1440, got {bucket_minutes}")
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+
+        clauses = ["ts >= %s", "ts < %s"]
+        filter_params: list[Any] = [start_utc, end_utc]
+        if device_key is not None:
+            clauses.append("device_key = %s")
+            filter_params.append(device_key)
+        if role is not None:
+            clauses.append("role = %s")
+            filter_params.append(role)
+        where_sql = " AND ".join(clauses)
+
+        def _op(conn: Any) -> list[AuxHistoryBucketRow]:
+            try:
+                with conn.cursor() as cur:
+                    if bucket_minutes <= 1:
+                        cur.execute(
+                            f"""
+                            SELECT
+                                ts, device_key, role,
+                                temp_c, setpoint_c, humidity_pct,
+                                power_w, voltage_v, current_ma,
+                                is_heating, 1
+                            FROM aux_device_readings
+                            WHERE {where_sql}
+                            ORDER BY ts ASC, device_key ASC
+                            """,
+                            filter_params,
+                        )
+                    else:
+                        cur.execute(
+                            f"""
+                            SELECT
+                                time_bucket(make_interval(mins => %s), ts) AS bucket_ts,
+                                device_key,
+                                role,
+                                AVG(temp_c),
+                                AVG(setpoint_c),
+                                AVG(humidity_pct),
+                                AVG(power_w),
+                                AVG(voltage_v),
+                                AVG(current_ma),
+                                BOOL_OR(COALESCE(is_heating, FALSE)),
+                                COUNT(*)
+                            FROM aux_device_readings
+                            WHERE {where_sql}
+                            GROUP BY 1, 2, 3
+                            ORDER BY 1 ASC, 2 ASC
+                            """,
+                            [bucket_minutes, *filter_params],
+                        )
+                    return [
+                        AuxHistoryBucketRow(
+                            ts=_ensure_utc(r[0]),
+                            device_key=str(r[1]),
+                            role=str(r[2]),
+                            indoor_temp_c=_opt_float(r[3]),
+                            setpoint_c=_opt_float(r[4]),
+                            humidity_pct=_opt_float(r[5]),
+                            power_w=_opt_float(r[6]),
+                            voltage_v=_opt_float(r[7]),
+                            current_ma=_opt_float(r[8]),
+                            is_heating=_opt_bool(r[9]),
+                            sample_count=int(r[10] or 0),
+                        )
+                        for r in cur.fetchall()
+                    ]
+            except psycopg.errors.UndefinedTable:
+                return []
+
+        return self._run_db(_op)
+
+    def query_dhw_heater_energy(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        active_power_min_w: float = 50.0,
+        heating_threshold_w: float = 500.0,
+        max_gap_s: float = 300.0,
+    ) -> DhwHeaterEnergyStats:
+        """Compute DHW immersion heater energy via trapezoidal integration (safe pre-004).
+
+        Excludes idle/BL0937 noise strictly below `active_power_min_w` while keeping raw
+        readings unmodified in `aux_device_readings`.
+        """
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+
+        def _op(conn: Any) -> DhwHeaterEnergyStats:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        WITH lagged AS (
+                            SELECT
+                                ts,
+                                device_key,
+                                power_w,
+                                CASE
+                                    WHEN power_w IS NOT NULL AND power_w >= %s THEN power_w
+                                    ELSE 0.0
+                                END AS eff_w,
+                                CASE
+                                    WHEN power_w IS NOT NULL AND power_w >= %s THEN TRUE
+                                    ELSE FALSE
+                                END AS is_heat,
+                                LAG(ts) OVER (PARTITION BY device_key ORDER BY ts) AS prev_ts,
+                                LAG(
+                                    CASE
+                                        WHEN power_w IS NOT NULL AND power_w >= %s THEN power_w
+                                        ELSE 0.0
+                                    END
+                                ) OVER (PARTITION BY device_key ORDER BY ts) AS prev_eff_w,
+                                LAG(
+                                    CASE
+                                        WHEN power_w IS NOT NULL AND power_w >= %s THEN TRUE
+                                        ELSE FALSE
+                                    END
+                                ) OVER (PARTITION BY device_key ORDER BY ts) AS prev_is_heat
+                            FROM aux_device_readings
+                            WHERE role = 'dhw_heater_plug'
+                              AND ts >= %s AND ts < %s
+                        )
+                        SELECT
+                            COUNT(*),
+                            COALESCE(
+                                SUM(
+                                    ((eff_w + prev_eff_w) * 0.5)
+                                    * EXTRACT(EPOCH FROM (ts - prev_ts))
+                                    / 3600000.0
+                                ) FILTER (
+                                    WHERE prev_ts IS NOT NULL
+                                      AND EXTRACT(EPOCH FROM (ts - prev_ts)) > 0
+                                      AND EXTRACT(EPOCH FROM (ts - prev_ts)) <= %s
+                                ),
+                                0.0
+                            ),
+                            COALESCE(
+                                SUM(EXTRACT(EPOCH FROM (ts - prev_ts)) / 3600.0) FILTER (
+                                    WHERE prev_ts IS NOT NULL
+                                      AND (is_heat OR prev_is_heat)
+                                      AND EXTRACT(EPOCH FROM (ts - prev_ts)) > 0
+                                      AND EXTRACT(EPOCH FROM (ts - prev_ts)) <= %s
+                                ),
+                                0.0
+                            ),
+                            COALESCE(
+                                COUNT(*) FILTER (
+                                    WHERE is_heat AND NOT COALESCE(prev_is_heat, FALSE)
+                                ),
+                                0
+                            ),
+                            MAX(eff_w)
+                        FROM lagged
+                        """,
+                        (
+                            active_power_min_w,
+                            heating_threshold_w,
+                            active_power_min_w,
+                            heating_threshold_w,
+                            start_utc,
+                            end_utc,
+                            max_gap_s,
+                            max_gap_s,
+                        ),
+                    )
+                    row = cur.fetchone()
+                if row is None or int(row[0] or 0) == 0:
+                    return DhwHeaterEnergyStats()
+                return DhwHeaterEnergyStats(
+                    dhw_heater_kwh=round(float(row[1] or 0.0), 4),
+                    dhw_heater_active_hours=round(float(row[2] or 0.0), 3),
+                    dhw_heater_cycles=int(row[3] or 0),
+                    dhw_heater_peak_w=round(float(row[4] or 0.0), 1),
+                    sample_count=int(row[0] or 0),
+                )
+            except psycopg.errors.UndefinedTable:
+                return DhwHeaterEnergyStats()
 
         return self._run_db(_op)

@@ -71,6 +71,7 @@ def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
         "001_initial_schema.sql",
         "002_weather_hourly.sql",
         "003_control_and_calibration.sql",
+        "004_aux_devices.sql",
     ]
     assert all(len(m.checksum) == 64 for m in discovered)
 
@@ -94,15 +95,16 @@ def test_migration_runner_discovers_applies_skips_and_detects_drift() -> None:
 
     # Before migrate: pending
     st_before = runner.status(conn)
-    assert len(st_before) == 3
+    assert len(st_before) == 4
     assert all(s.applied is False for s in st_before)
 
-    # First migrate applies 001, 002, and 003
+    # First migrate applies 001, 002, 003, and 004
     applied = runner.migrate(conn)
     assert applied == [
         "001_initial_schema.sql",
         "002_weather_hourly.sql",
         "003_control_and_calibration.sql",
+        "004_aux_devices.sql",
     ]
     assert any("pg_advisory_xact_lock" in sql for sql, _ in conn.executed)
 
@@ -925,3 +927,168 @@ def test_readonly_repository_query_energy_calendar_month_year_and_fallback() -> 
     assert yr.mode == "year"
     assert yr.month is None
     assert len(yr.buckets) == 12
+
+
+def test_aux_config_key_resolution_redaction_and_storage_repositories() -> None:
+    from pathlib import Path
+
+    from sprsun_monitor.config import (
+        AuxConfig,
+        load_aux_devices,
+        redact_secrets,
+        resolve_aux_device_key,
+    )
+    from sprsun_monitor.storage.models import AuxDeviceReadingRow, AuxPollDiagnosticRow
+
+    # Load real committed config/aux_devices.yaml (zero secrets)
+    cfg_path = Path(__file__).resolve().parents[1] / "config" / "aux_devices.yaml"
+    aux_devices = load_aux_devices(cfg_path)
+    assert len(aux_devices.devices) == 2
+    thermo = aux_devices.get_by_key("indoor_thermostat")
+    plug = aux_devices.get_by_key("dhw_heater_plug")
+    assert thermo is not None and thermo.role == "indoor_thermostat"
+    assert thermo.dps_map["temp_c"].scale_divisor == 2.0
+    assert thermo.dps_map["setpoint_c"].scale_divisor == 2.0
+    assert plug is not None and plug.role == "dhw_heater_plug"
+    assert plug.heating_threshold_w == 500.0
+    assert plug.active_power_min_w == 50.0
+    assert plug.dps_map["power_w"].scale_divisor == 10.0
+
+    # Key resolution handles shell-sensitive chars (`, <, $) and warns on wrong length
+    special_key = "ab`cd<ef$gh12345"
+    assert len(special_key) == 16
+    val, warns = resolve_aux_device_key(
+        thermo, environ={"SPRSUN_AUX_KEY_INDOOR_THERMOSTAT": special_key}, env_file=None
+    )
+    assert val == special_key
+    assert warns == []
+
+    bad_key = "too_short$`<"
+    val2, warns2 = resolve_aux_device_key(
+        plug, environ={"SPRSUN_AUX_KEY_DHW_HEATER_PLUG": bad_key}, env_file=None
+    )
+    assert val2 == bad_key
+    assert len(warns2) == 1
+    assert "length 12" in warns2[0]
+    assert bad_key not in warns2[0]
+
+    missing_val, missing_warns = resolve_aux_device_key(thermo, environ={}, env_file=None)
+    assert missing_val is None
+    assert len(missing_warns) == 1
+
+    assert redact_secrets(f"err={special_key}", [special_key, None]) == "err=[REDACTED]"
+    aux_cfg = AuxConfig(_env_file=None)  # type: ignore[call-arg]
+    assert aux_cfg.enabled is True
+    assert aux_cfg.poll_interval_s == 60.0
+
+    # StorageRepository.persist_aux_cycle writes readings + diagnostics in one transaction
+    t_now = datetime(2027, 1, 1, 12, 0, 0, tzinfo=UTC)
+    executed: list[tuple[str, Any]] = []
+
+    def write_handler(sql: str, params: Any) -> list[Any]:
+        executed.append((sql, params))
+        return []
+
+    w_repo = StorageRepository(
+        "postgresql://stub", connect_fn=lambda *_a, **_kw: StubConnection(write_handler)
+    )
+    w_repo.persist_aux_cycle(
+        [
+            AuxDeviceReadingRow(
+                ts=t_now,
+                device_key="indoor_thermostat",
+                role="indoor_thermostat",
+                temp_c=22.5,
+                setpoint_c=22.0,
+                switch_on=True,
+                is_heating=True,
+                raw_dps={"1": True, "2": 44, "3": 45},
+            )
+        ],
+        [
+            AuxPollDiagnosticRow(
+                ts=t_now,
+                device_key="indoor_thermostat",
+                ok=True,
+                latency_ms=42.5,
+            )
+        ],
+    )
+    assert any("INSERT INTO aux_device_readings" in sql for sql, _ in executed)
+    assert any("INSERT INTO aux_poll_diagnostics" in sql for sql, _ in executed)
+
+    # ReadOnlyStorageRepository.fetch_aux_live, query_aux_history, query_dhw_heater_energy
+    def aux_read_handler(sql: str, _params: Any) -> list[Any]:
+        if "FROM aux_device_readings" in sql and "DISTINCT ON" in sql:
+            return [
+                (
+                    t_now,
+                    "indoor_thermostat",
+                    "indoor_thermostat",
+                    22.5,
+                    22.0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    True,
+                    True,
+                    {"3": 45},
+                )
+            ]
+        if "FROM aux_poll_diagnostics" in sql:
+            return [(t_now, "indoor_thermostat", True, 42.5, None)]
+        if "time_bucket" in sql:
+            return [
+                (
+                    t_now,
+                    "indoor_thermostat",
+                    "indoor_thermostat",
+                    22.5,
+                    22.0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    True,
+                    5,
+                )
+            ]
+        if "WITH lagged AS" in sql:
+            return [(10, 1.2543, 0.6512, 1, 1985.4)]
+        return []
+
+    ro_pool = StubPool(aux_read_handler)
+    ro = ReadOnlyStorageRepository(ro_pool)
+    live = ro.fetch_aux_live(["indoor_thermostat"])
+    assert ro_pool.checkouts == 1
+    assert "indoor_thermostat" in live
+    assert live["indoor_thermostat"].latest_reading is not None
+    assert live["indoor_thermostat"].latest_reading.temp_c == pytest.approx(22.5)
+    assert live["indoor_thermostat"].last_diagnostic is not None
+    assert live["indoor_thermostat"].last_diagnostic.ok is True
+
+    hist = ro.query_aux_history(
+        t_now - timedelta(hours=1), t_now, role="indoor_thermostat", bucket_minutes=5
+    )
+    assert len(hist) == 1
+    assert hist[0].indoor_temp_c == pytest.approx(22.5)
+    assert hist[0].sample_count == 5
+
+    heater = ro.query_dhw_heater_energy(t_now - timedelta(hours=2), t_now)
+    assert heater.dhw_heater_kwh == pytest.approx(1.2543)
+    assert heater.dhw_heater_active_hours == pytest.approx(0.651)
+    assert heater.dhw_heater_cycles == 1
+    assert heater.dhw_heater_peak_w == pytest.approx(1985.4)
+    assert heater.sample_count == 10
+
+    # Pre-migration-004 UndefinedTable degrades cleanly on all 3 RO methods
+    def missing_aux(_sql: str, _params: Any) -> list[Any]:
+        raise psycopg.errors.UndefinedTable('relation "aux_device_readings" does not exist')
+
+    ro_pre004 = ReadOnlyStorageRepository(StubPool(missing_aux))
+    assert ro_pre004.fetch_aux_live() == {}
+    assert ro_pre004.query_aux_history(t_now - timedelta(hours=1), t_now) == []
+    empty_heater = ro_pre004.query_dhw_heater_energy(t_now - timedelta(hours=1), t_now)
+    assert empty_heater.dhw_heater_kwh is None
+    assert empty_heater.sample_count == 0
