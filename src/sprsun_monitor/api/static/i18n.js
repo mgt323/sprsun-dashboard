@@ -830,7 +830,7 @@ const MESSAGES = {
 
     "overview.tempsTitle": "Temperatury (°C)",
     "overview.tempsNote":
-      "Zasilanie, powrót, CWU i zewnętrzna · Pasma: Grzanie, Defrost, Wyłączona",
+      "Zasilanie, powrót, CWU, zewnętrzna i wewnętrzna · Pasma: Grzanie, Defrost, Wyłączona",
     "overview.resLabel": "Rozdz.",
     "overview.resAria": "Rozdzielczość telemetrii",
     "overview.resAuto": "Auto",
@@ -1216,7 +1216,7 @@ const MESSAGES = {
     "aux.plugMeta": "Napięcie: {voltage} · Prąd: {current}",
     "overview.indoorToggle": "Temp. wewn. (T_wewn)",
     "overview.indoorToggleTitle": "Pokaż lub ukryj serię temperatury wewnętrznej z termostatu",
-    "series.indoorTemp": "T_wewn (termostat)",
+    "series.indoorTemp": "Wewnętrzna",
     "energy.dhwHeater": "Grzałka CWU",
     "energy.dhwHeaterSub": "{hours} · {cycles} {cycleWord} · szczyt {peak}",
     "energy.dhwHeaterNoData": "Brak danych z gniazdka grzałki",
@@ -1395,7 +1395,7 @@ const MESSAGES = {
 
     "overview.tempsTitle": "Temperatures (°C)",
     "overview.tempsNote":
-      "Supply, return, DHW and outdoor · Bands: Heating, Defrost, Shutdown",
+      "Supply, return, DHW, outdoor and indoor · Bands: Heating, Defrost, Shutdown",
     "overview.resLabel": "Res",
     "overview.resAria": "Telemetry resolution",
     "overview.resAuto": "Auto",
@@ -1783,7 +1783,7 @@ const MESSAGES = {
     "aux.plugMeta": "Voltage: {voltage} · Current: {current}",
     "overview.indoorToggle": "Indoor (T_wewn)",
     "overview.indoorToggleTitle": "Show or hide indoor thermostat temperature series",
-    "series.indoorTemp": "Indoor (thermostat)",
+    "series.indoorTemp": "Indoor",
     "energy.dhwHeater": "DHW Immersion Heater",
     "energy.dhwHeaterSub": "{hours} · {cycles} {cycleWord} · peak {peak}",
     "energy.dhwHeaterNoData": "No heater plug data yet",

@@ -923,6 +923,56 @@ function updateRelaysBadge(telemetry) {
   }
 }
 
+function mergeLiveAuxIntoHistory(auxLive, { render = true } = {}) {
+  if (state.customStart) return false;
+  const devices = Array.isArray(auxLive?.devices) ? auxLive.devices : [];
+  const thermo = devices.find((d) => d.role === "indoor_thermostat");
+  if (!thermo || !thermo.has_data || !thermo.ts || thermo.temp_c === null || thermo.temp_c === undefined) {
+    return false;
+  }
+  const tMs = Date.parse(thermo.ts);
+  if (Number.isNaN(tMs)) return false;
+
+  if (!state.auxHistoryCache) {
+    state.auxHistoryCache = { bucket_minutes: 1, points: [] };
+  }
+  if ((state.auxHistoryCache.bucket_minutes || 1) > 1) return false;
+
+  const points = Array.isArray(state.auxHistoryCache.points) ? [...state.auxHistoryCache.points] : [];
+  const lastMs = points.length > 0 ? Date.parse(points[points.length - 1].ts) : -Infinity;
+  if (tMs <= lastMs) return false;
+
+  points.push({
+    ts: thermo.ts,
+    device_key: thermo.device_key,
+    role: thermo.role,
+    indoor_temp_c: thermo.temp_c,
+    setpoint_c: thermo.setpoint_c,
+    sample_count: 1,
+  });
+
+  const windowMs = PRESET_MS[state.preset] || PRESET_MS["24h"];
+  const cutoffMs = tMs - windowMs;
+  let trimCount = 0;
+  while (trimCount < points.length && Date.parse(points[trimCount].ts) < cutoffMs) {
+    trimCount += 1;
+  }
+  if (trimCount > 0) points.splice(0, trimCount);
+
+  state.auxHistoryCache = { ...state.auxHistoryCache, points };
+  if (render && state.activeTab === "overview" && state.telemetryCache) {
+    charts.renderOverview(state.telemetryCache, state.metadata, {
+      showRefrigerant: state.showRefrigerant,
+      showStateBands: state.showStateBands,
+      showIndoorTemp: state.showIndoorTemp,
+      auxHistory: state.auxHistoryCache,
+      preserveZoom: true,
+      tz: state.tz,
+    });
+  }
+  return true;
+}
+
 async function fetchFullOverview({ resetZoom = false } = {}) {
   if (resetZoom) charts.resetZoom();
   const params = {
@@ -941,6 +991,11 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
   if (!telemetry) return; // Aborted
   if (auxHistRes.status === "fulfilled" && auxHistRes.value) {
     state.auxHistoryCache = auxHistRes.value;
+    if ((state.auxHistoryCache.points || []).length === 0 && state.auxLiveCache) {
+      mergeLiveAuxIntoHistory(state.auxLiveCache, { render: false });
+    }
+  } else if (auxHistRes.status === "rejected") {
+    state.auxHistoryCache = null;
   }
 
   state.telemetryCache = telemetry;
@@ -967,6 +1022,7 @@ async function refreshLive() {
   ]);
   if (auxRes.status === "fulfilled" && auxRes.value) {
     renderAuxLive(auxRes.value);
+    mergeLiveAuxIntoHistory(auxRes.value, { render: true });
   }
   if (liveRes.status === "rejected") {
     const err = liveRes.reason;

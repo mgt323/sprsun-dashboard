@@ -271,6 +271,28 @@ export function computeLinearFit(points, { minPoints = 5, minSpread = 4.0 } = {}
   return { slope, intercept, r2, minX, maxX };
 }
 
+function findNearestPoint(sortedPts, targetMs, maxDistMs) {
+  if (!sortedPts.length) return null;
+  let lo = 0;
+  let hi = sortedPts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedPts[mid][0] < targetMs) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  let best = null;
+  let bestDist = maxDistMs;
+  for (const idx of [hi, lo]) {
+    if (idx < 0 || idx >= sortedPts.length) continue;
+    const dist = Math.abs(sortedPts[idx][0] - targetMs);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      best = sortedPts[idx];
+    }
+  }
+  return best;
+}
+
 function escapeHtml(str) {
   return String(str)
     .replaceAll("&", "&amp;")
@@ -640,6 +662,7 @@ export class DashboardCharts {
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
     const firstSeries = {
+      id: "outlet_temp_c",
       name: labelForSeries(metaBySeriesKey, "outlet_temp_c", "Supply"),
       type: "line",
       showSymbol: false,
@@ -658,6 +681,7 @@ export class DashboardCharts {
     const series = [
       firstSeries,
       {
+        id: "inlet_temp_c",
         name: labelForSeries(metaBySeriesKey, "inlet_temp_c", "Return"),
         type: "line",
         showSymbol: false,
@@ -666,6 +690,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.inlet_temp_c, gc),
       },
       {
+        id: "hot_water_temp_c",
         name: labelForSeries(metaBySeriesKey, "hot_water_temp_c", "DHW Tank"),
         type: "line",
         showSymbol: false,
@@ -674,6 +699,7 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.hot_water_temp_c, gc),
       },
       {
+        id: "outdoor_temp_c",
         name: labelForSeries(metaBySeriesKey, "outdoor_temp_c", "Outdoor"),
         type: "line",
         showSymbol: false,
@@ -683,26 +709,35 @@ export class DashboardCharts {
       },
     ];
 
+    const indoorRawPts = [];
+    const indoorGapMs = Math.max(5, (auxHistory?.bucket_minutes || 1) * 3) * 60_000;
     if (showIndoorTemp && Array.isArray(auxHistory?.points) && auxHistory.points.length > 0) {
       const indoorPts = [];
       let prevMs = null;
-      const gapMs = Math.max(5, (auxHistory.bucket_minutes || 1) * 3) * 60_000;
       for (const pt of auxHistory.points) {
         if (pt.indoor_temp_c === null || pt.indoor_temp_c === undefined) continue;
         const pMs = Date.parse(pt.ts);
         if (Number.isNaN(pMs)) continue;
-        if (prevMs !== null && pMs - prevMs > gapMs) {
+        if (prevMs !== null && pMs - prevMs > indoorGapMs) {
           indoorPts.push([pMs - 1, null]);
         }
         indoorPts.push([pMs, pt.indoor_temp_c]);
+        indoorRawPts.push([pMs, pt.indoor_temp_c]);
         prevMs = pMs;
       }
       if (indoorPts.length > 0) {
+        const telSpanMs = tsMs.length >= 2 ? tsMs[tsMs.length - 1] - tsMs[0] : 0;
+        const indoorSpanMs =
+          indoorRawPts.length >= 2 ? indoorRawPts[indoorRawPts.length - 1][0] - indoorRawPts[0][0] : 0;
+        const showIndoorSymbols =
+          indoorRawPts.length <= 5 || (telSpanMs > 0 && indoorSpanMs < telSpanMs * 0.03);
         series.push({
           id: "aux_indoor_temp_c",
           name: t("series.indoorTemp"),
           type: "line",
-          showSymbol: false,
+          showSymbol: showIndoorSymbols,
+          symbol: "circle",
+          symbolSize: 6,
           lineStyle: { width: 2 },
           itemStyle: { color: PALETTE.indoor },
           data: indoorPts,
@@ -713,6 +748,7 @@ export class DashboardCharts {
     if (showRefrigerant) {
       series.push(
         {
+          id: "coil_temp_c",
           name: labelForSeries(metaBySeriesKey, "coil_temp_c", "Outdoor Coil"),
           type: "line",
           showSymbol: false,
@@ -721,6 +757,7 @@ export class DashboardCharts {
           data: buildTimeSeriesData(tsMs, s.coil_temp_c, gc),
         },
         {
+          id: "discharge_gas_temp_c",
           name: labelForSeries(metaBySeriesKey, "discharge_gas_temp_c", "Discharge Gas"),
           type: "line",
           showSymbol: false,
@@ -729,6 +766,7 @@ export class DashboardCharts {
           data: buildTimeSeriesData(tsMs, s.discharge_gas_temp_c, gc),
         },
         {
+          id: "suction_gas_temp_c",
           name: labelForSeries(metaBySeriesKey, "suction_gas_temp_c", "Suction Gas"),
           type: "line",
           showSymbol: false,
@@ -737,6 +775,7 @@ export class DashboardCharts {
           data: buildTimeSeriesData(tsMs, s.suction_gas_temp_c, gc),
         },
         {
+          id: "evaporation_temp_c",
           name: labelForSeries(metaBySeriesKey, "evaporation_temp_c", "Evaporation Temp"),
           type: "line",
           showSymbol: false,
@@ -760,10 +799,24 @@ export class DashboardCharts {
             const opState = stateByTs.get(tMs);
             const stateSuffix = opState ? ` · ${translateOperatingState(opState)}` : "";
             const lines = [`<strong>${escapeHtml(fmt.full(tMs))}${escapeHtml(stateSuffix)}</strong>`];
+            let hasIndoor = false;
             for (const p of params) {
               const v = Array.isArray(p.value) ? p.value[1] : p.value;
               if (v === null || v === undefined) continue;
+              if (p.seriesId === "aux_indoor_temp_c") hasIndoor = true;
               lines.push(`${p.marker}${escapeHtml(p.seriesName)}: <strong>${formatUnit(v, 1, "°C")}</strong>`);
+            }
+            if (!hasIndoor && showIndoorTemp && indoorRawPts.length > 0) {
+              const choices = this._legendChoices.get(chart);
+              if (choices?.get("aux_indoor_temp_c") !== false) {
+                const nearest = findNearestPoint(indoorRawPts, tMs, indoorGapMs);
+                if (nearest !== null) {
+                  const dot = `<span style="display:inline-block;margin-right:4px;border-radius:10px;width:10px;height:10px;background-color:${PALETTE.indoor};"></span>`;
+                  lines.push(
+                    `${dot}${escapeHtml(t("series.indoorTemp"))}: <strong>${formatUnit(nearest[1], 1, "°C")}</strong>`
+                  );
+                }
+              }
             }
             return lines.join("<br>");
           },
