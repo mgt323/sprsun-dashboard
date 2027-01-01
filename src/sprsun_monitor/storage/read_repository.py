@@ -2106,9 +2106,15 @@ class ReadOnlyStorageRepository:
                                 0.0
                             ),
                             COALESCE(
-                                SUM(EXTRACT(EPOCH FROM (ts - prev_ts)) / 3600.0) FILTER (
+                                SUM(
+                                    CASE
+                                        WHEN is_heat AND COALESCE(prev_is_heat, FALSE) THEN 1.0
+                                        WHEN is_heat OR COALESCE(prev_is_heat, FALSE) THEN 0.5
+                                        ELSE 0.0
+                                    END
+                                    * EXTRACT(EPOCH FROM (ts - prev_ts)) / 3600.0
+                                ) FILTER (
                                     WHERE prev_ts IS NOT NULL
-                                      AND (is_heat OR prev_is_heat)
                                       AND EXTRACT(EPOCH FROM (ts - prev_ts)) > 0
                                       AND EXTRACT(EPOCH FROM (ts - prev_ts)) <= %s
                                 ),
@@ -2116,7 +2122,12 @@ class ReadOnlyStorageRepository:
                             ),
                             COALESCE(
                                 COUNT(*) FILTER (
-                                    WHERE is_heat AND NOT COALESCE(prev_is_heat, FALSE)
+                                    WHERE is_heat
+                                      AND (
+                                          NOT COALESCE(prev_is_heat, FALSE)
+                                          OR prev_ts IS NULL
+                                          OR EXTRACT(EPOCH FROM (ts - prev_ts)) > %s
+                                      )
                                 ),
                                 0
                             ),
@@ -2130,6 +2141,7 @@ class ReadOnlyStorageRepository:
                             heating_threshold_w,
                             start_utc,
                             end_utc,
+                            max_gap_s,
                             max_gap_s,
                             max_gap_s,
                         ),

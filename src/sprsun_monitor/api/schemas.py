@@ -261,9 +261,14 @@ class TelemetryResponse(BaseModel):
 
 
 class EnergyResponse(EnergySummary):
-    """Energy breakdown response extending `EnergySummary` with echoed `tz`."""
+    """Energy breakdown response extending `EnergySummary` with echoed `tz` and optional aux."""
 
     tz: str
+    dhw_heater_kwh: float | None = None
+    dhw_heater_active_hours: float | None = None
+    dhw_heater_cycles: int | None = None
+    dhw_heater_peak_w: float | None = None
+    total_electric_with_heater_kwh: float | None = None
 
 
 class EnergyTemperatureProfileResponse(EnergyTemperatureProfile):
@@ -673,3 +678,75 @@ class CalibrationUpdateRequest(BaseModel):
     patch: CalibrationPatch
     expected_updated_at: AwareDatetime
     confirm: Literal[True]
+
+
+# =========================================================================
+# Phase 4e Read-Only Auxiliary Device Contracts
+# =========================================================================
+
+
+class AuxPollDiagnosticItem(BaseModel):
+    """Latest poll diagnostic entry for one auxiliary LAN device."""
+
+    ts: datetime
+    ok: bool
+    latency_ms: float | None = None
+    error_message: str | None = None
+
+
+class AuxLiveDeviceItem(BaseModel):
+    """Latest reading, freshness, and diagnostic for one configured auxiliary device."""
+
+    device_key: str
+    name: str
+    role: str
+    has_data: bool = False
+    ts: datetime | None = None
+    age_s: float | None = None
+    stale: bool = True
+    temp_c: float | None = None
+    setpoint_c: float | None = None
+    humidity_pct: float | None = None
+    power_w: float | None = None
+    voltage_v: float | None = None
+    current_ma: float | None = None
+    switch_on: bool | None = None
+    is_heating: bool | None = None
+    heating_threshold_w: float | None = None
+    active_power_min_w: float | None = None
+    last_diagnostic: AuxPollDiagnosticItem | None = None
+
+
+class AuxLiveResponse(BaseModel):
+    """Read-only live auxiliary device snapshot from `GET /api/v1/aux/live`."""
+
+    has_data: bool
+    devices: list[AuxLiveDeviceItem] = Field(default_factory=list)
+
+
+class AuxHistoryPointItem(BaseModel):
+    """One raw or time-bucketed point from `GET /api/v1/aux/history`."""
+
+    ts: datetime
+    device_key: str
+    role: str
+    indoor_temp_c: float | None = None
+    setpoint_c: float | None = None
+    humidity_pct: float | None = None
+    power_w: float | None = None
+    voltage_v: float | None = None
+    current_ma: float | None = None
+    is_heating: bool | None = None
+    sample_count: int = 1
+
+
+class AuxHistoryResponse(BaseModel):
+    """Time-bucketed auxiliary history from `GET /api/v1/aux/history`."""
+
+    start: datetime
+    end: datetime
+    tz: str
+    bucket_minutes: int
+    device_key: str | None = None
+    role: str | None = None
+    points: list[AuxHistoryPointItem] = Field(default_factory=list)

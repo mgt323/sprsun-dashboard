@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from sprsun_monitor.api import create_app
-from sprsun_monitor.config import ApiConfig, WeatherConfig
+from sprsun_monitor.config import ApiConfig, AuxConfig, WeatherConfig, load_aux_devices
 from sprsun_monitor.energy.integrator import evaluate_basis_energy
 from sprsun_monitor.energy.models import (
     BasisIntegrals,
@@ -30,12 +30,15 @@ from sprsun_monitor.registers.schema import RegisterMap
 from sprsun_monitor.storage.models import (
     ActivePowerBucketPoint,
     AuditEventType,
+    AuxDeviceLiveState,
+    AuxHistoryBucketRow,
     CommandStatus,
     ConfigSnapshotRow,
     ControlAuditRow,
     ControlCommandRow,
     ControlQueueSummary,
     DailySignaturePoint,
+    DhwHeaterEnergyStats,
     DiagnosticsReport,
     DiagnosticsSummary,
     DiagnosticsTierSummary,
@@ -86,6 +89,9 @@ class FakeReadRepository:
         self.current_weather: WeatherHourlyRow | None = None
         self.weather_result: WeatherQueryResult | None = None
         self.settings_data: SettingsSnapshotData | None = None
+        self.aux_live: dict[str, AuxDeviceLiveState] = {}
+        self.aux_history: list[AuxHistoryBucketRow] = []
+        self.dhw_heater_energy: DhwHeaterEnergyStats = DhwHeaterEnergyStats()
         self.last_calls: dict[str, Any] = {}
 
     def _check(self) -> None:
@@ -395,6 +401,45 @@ class FakeReadRepository:
                 for i in range(1, slot_count + 1)
             ],
         )
+
+    def fetch_aux_live(
+        self, device_keys: Sequence[str] | None = None
+    ) -> dict[str, AuxDeviceLiveState]:
+        self._check()
+        self.last_calls["aux_live"] = list(device_keys) if device_keys is not None else None
+        return dict(self.aux_live)
+
+    def query_aux_history(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        device_key: str | None = None,
+        role: str | None = None,
+        bucket_minutes: int = 1,
+    ) -> list[AuxHistoryBucketRow]:
+        self._check()
+        self.last_calls["aux_history"] = (start, end, device_key, role, bucket_minutes)
+        return list(self.aux_history)
+
+    def query_dhw_heater_energy(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        active_power_min_w: float = 50.0,
+        heating_threshold_w: float = 500.0,
+        max_gap_s: float = 300.0,
+    ) -> DhwHeaterEnergyStats:
+        self._check()
+        self.last_calls["dhw_heater_energy"] = (
+            start,
+            end,
+            active_power_min_w,
+            heating_threshold_w,
+            max_gap_s,
+        )
+        return self.dhw_heater_energy
 
 
 def _sample_row(
@@ -1350,3 +1395,136 @@ def test_energy_calendar_endpoint_month_and_year_modes(
 
     # Invalid month -> 422
     assert client.get("/api/v1/energy/calendar?mode=month&year=2026&month=13").status_code == 422
+
+
+def test_integrate_dhw_heater_samples_and_aux_endpoints(
+    fw2325_mock_register_map: RegisterMap,
+) -> None:
+    from sprsun_monitor.energy.aux_energy import integrate_dhw_heater_samples
+    from sprsun_monitor.storage.models import AuxDeviceReadingRow, AuxPollDiagnosticRow
+
+    # 1. Pure trapezoidal integrator excludes < 50 W noise and handles gaps
+    t0 = NOW_UTC - timedelta(minutes=30)
+    assert integrate_dhw_heater_samples([]).dhw_heater_kwh is None
+
+    samples = [
+        (t0, 15.2, True),  # idle noise -> eff=0 W, heat=False
+        (t0 + timedelta(minutes=1), 16.8, True),  # idle noise -> eff=0 W, heat=False
+        (t0 + timedelta(minutes=2), 2000.0, True),  # rising edge -> 0.5*2000*60/3.6e6 kWh
+        (t0 + timedelta(minutes=3), 2000.0, True),  # steady -> 2000*60/3.6e6 kWh
+        (t0 + timedelta(minutes=4), 14.0, True),  # falling edge -> 0.5*2000*60/3.6e6 kWh
+        (t0 + timedelta(minutes=12), 2000.0, True),  # > 300s gap -> new cycle, no bridge
+    ]
+    stats = integrate_dhw_heater_samples(samples)
+    expected_kwh = round((2000.0 * 120.0) / 3_600_000.0, 4)
+    assert stats.dhw_heater_kwh == pytest.approx(expected_kwh)
+    assert stats.dhw_heater_active_hours == pytest.approx(round(120.0 / 3600.0, 3))
+    assert stats.dhw_heater_cycles == 2
+    assert stats.dhw_heater_peak_w == pytest.approx(2000.0)
+    assert stats.sample_count == 6
+
+    # 2. FastAPI /api/v1/aux/live, /api/v1/aux/history, and /api/v1/energy extensions
+    aux_cfg = AuxConfig(_env_file=None)  # type: ignore[call-arg]
+    aux_devices = load_aux_devices(
+        Path(__file__).resolve().parents[1] / "config" / "aux_devices.yaml"
+    )
+    fake = FakeReadRepository()
+    app = create_app(
+        repo=fake,
+        reg_map=fw2325_mock_register_map,
+        api_cfg=ApiConfig(_env_file=None),  # type: ignore[call-arg]
+        weather_cfg=WeatherConfig(_env_file=None),  # type: ignore[call-arg]
+        aux_cfg=aux_cfg,
+        aux_devices=aux_devices,
+        now_fn=lambda: NOW_UTC,
+    )
+    client = TestClient(app)
+
+    # Empty/pre-004 state degrades cleanly
+    empty_live = client.get("/api/v1/aux/live")
+    assert empty_live.status_code == 200
+    assert empty_live.json()["has_data"] is False
+    assert len(empty_live.json()["devices"]) == 2
+    assert all(d["has_data"] is False and d["stale"] is True for d in empty_live.json()["devices"])
+
+    en_before = client.get("/api/v1/energy?preset=24h").json()
+    assert en_before["dhw_heater_kwh"] is None
+    assert en_before["total_electric_with_heater_kwh"] is None
+    hp_total_before = en_before["totals"]["total_kwh_vi"]
+
+    # Populated aux live, history, and energy
+    fake.aux_live = {
+        "indoor_thermostat": AuxDeviceLiveState(
+            device_key="indoor_thermostat",
+            latest_reading=AuxDeviceReadingRow(
+                ts=NOW_UTC - timedelta(seconds=30),
+                device_key="indoor_thermostat",
+                role="indoor_thermostat",
+                temp_c=22.5,
+                setpoint_c=22.0,
+                switch_on=True,
+                is_heating=True,
+            ),
+            last_diagnostic=AuxPollDiagnosticRow(
+                ts=NOW_UTC - timedelta(seconds=30),
+                device_key="indoor_thermostat",
+                ok=True,
+                latency_ms=19.0,
+            ),
+        ),
+        "dhw_heater_plug": AuxDeviceLiveState(
+            device_key="dhw_heater_plug",
+            latest_reading=AuxDeviceReadingRow(
+                ts=NOW_UTC - timedelta(seconds=400),
+                device_key="dhw_heater_plug",
+                role="dhw_heater_plug",
+                power_w=1985.0,
+                voltage_v=231.5,
+                current_ma=8700.0,
+                switch_on=True,
+                is_heating=True,
+            ),
+        ),
+    }
+    live_res = client.get("/api/v1/aux/live")
+    assert live_res.status_code == 200
+    live_data = live_res.json()
+    assert live_data["has_data"] is True
+    by_key = {d["device_key"]: d for d in live_data["devices"]}
+    assert by_key["indoor_thermostat"]["temp_c"] == pytest.approx(22.5)
+    assert by_key["indoor_thermostat"]["stale"] is False
+    assert by_key["dhw_heater_plug"]["power_w"] == pytest.approx(1985.0)
+    assert by_key["dhw_heater_plug"]["stale"] is True
+
+    fake.aux_history = [
+        AuxHistoryBucketRow(
+            ts=NOW_UTC - timedelta(minutes=15),
+            device_key="indoor_thermostat",
+            role="indoor_thermostat",
+            indoor_temp_c=22.5,
+            setpoint_c=22.0,
+            sample_count=5,
+        )
+    ]
+    hist_res = client.get(
+        "/api/v1/aux/history",
+        params={
+            "from": (NOW_UTC - timedelta(hours=6)).isoformat(),
+            "to": NOW_UTC.isoformat(),
+            "role": "indoor_thermostat",
+            "bucket_minutes": 15,
+        },
+    )
+    assert hist_res.status_code == 200
+    assert hist_res.json()["points"][0]["indoor_temp_c"] == pytest.approx(22.5)
+    assert fake.last_calls["aux_history"][2:] == (None, "indoor_thermostat", 15)
+
+    fake.dhw_heater_energy = stats
+    en_after = client.get("/api/v1/energy?preset=24h").json()
+    # Heat pump totals remain strictly identical
+    assert en_after["totals"]["total_kwh_vi"] == pytest.approx(hp_total_before)
+    assert en_after["dhw_heater_kwh"] == pytest.approx(expected_kwh)
+    assert en_after["dhw_heater_cycles"] == 2
+    assert en_after["total_electric_with_heater_kwh"] == pytest.approx(
+        round(hp_total_before + expected_kwh, 4)
+    )

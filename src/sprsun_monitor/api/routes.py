@@ -15,6 +15,11 @@ from sprsun_monitor.api.metadata import (
     enrich_config_diff,
 )
 from sprsun_monitor.api.schemas import (
+    AuxHistoryPointItem,
+    AuxHistoryResponse,
+    AuxLiveDeviceItem,
+    AuxLiveResponse,
+    AuxPollDiagnosticItem,
     CalibrationResponse,
     ConfigSnapshotItem,
     ConfigSnapshotsResponse,
@@ -41,7 +46,13 @@ from sprsun_monitor.api.schemas import (
     WeatherResponse,
 )
 from sprsun_monitor.api.settings import build_settings_response
-from sprsun_monitor.config import ApiConfig, WeatherConfig, validate_iana_timezone
+from sprsun_monitor.config import (
+    ApiConfig,
+    AuxConfig,
+    AuxDevicesConfig,
+    WeatherConfig,
+    validate_iana_timezone,
+)
 from sprsun_monitor.energy.cop import classify_frost_risk, evaluate_live_cop
 from sprsun_monitor.energy.integrator import (
     evaluate_basis_energy,
@@ -242,6 +253,27 @@ def _opt_candidate_num(value: object) -> float | None:
 def _get_weather_cfg(request: Request) -> WeatherConfig:
     cfg = getattr(request.app.state, "weather_cfg", None)
     return cfg if isinstance(cfg, WeatherConfig) else WeatherConfig()
+
+
+def _get_aux_state(request: Request) -> tuple[AuxConfig, AuxDevicesConfig]:
+    aux_cfg = getattr(request.app.state, "aux_cfg", None)
+    aux_devices = getattr(request.app.state, "aux_devices", None)
+    return (
+        aux_cfg if isinstance(aux_cfg, AuxConfig) else AuxConfig(),
+        aux_devices if isinstance(aux_devices, AuxDevicesConfig) else AuxDevicesConfig(),
+    )
+
+
+def _resolve_aux_bucket_minutes(requested: int | None, span: timedelta) -> int:
+    if requested is not None:
+        return requested
+    if span <= timedelta(hours=36):
+        return 1
+    if span <= timedelta(days=10):
+        return 15
+    if span <= timedelta(days=45):
+        return 60
+    return 1440
 
 
 def _to_weather_item(row: WeatherHourlyRow) -> WeatherHourlyItem:
@@ -831,7 +863,39 @@ def get_energy(
         model=model,
         tz=validated_tz,
     )
-    return EnergyResponse(**summary.model_dump(), tz=validated_tz)
+    _aux_cfg, aux_devices = _get_aux_state(request)
+    plug_candidates = aux_devices.get_by_role("dhw_heater_plug")
+    active_power_min_w = plug_candidates[0].active_power_min_w if plug_candidates else 50.0
+    heating_threshold_w = (
+        plug_candidates[0].heating_threshold_w
+        if (plug_candidates and plug_candidates[0].heating_threshold_w is not None)
+        else 500.0
+    )
+    heater = repo.query_dhw_heater_energy(
+        start_utc,
+        end_utc,
+        active_power_min_w=active_power_min_w,
+        heating_threshold_w=heating_threshold_w,
+    )
+    hp_total_kwh = (
+        summary.totals.total_kwh_vi
+        if summary.model == "vi"
+        else summary.totals.total_kwh_direct
+    )
+    combined_kwh = (
+        round(hp_total_kwh + heater.dhw_heater_kwh, 4)
+        if heater.dhw_heater_kwh is not None
+        else None
+    )
+    return EnergyResponse(
+        **summary.model_dump(),
+        tz=validated_tz,
+        dhw_heater_kwh=heater.dhw_heater_kwh,
+        dhw_heater_active_hours=heater.dhw_heater_active_hours,
+        dhw_heater_cycles=heater.dhw_heater_cycles,
+        dhw_heater_peak_w=heater.dhw_heater_peak_w,
+        total_electric_with_heater_kwh=combined_kwh,
+    )
 
 
 @router.get("/api/v1/energy/temperature-profile", response_model=EnergyTemperatureProfileResponse)
@@ -1030,3 +1094,122 @@ def get_settings(request: Request) -> SettingsResponse:
     repo, reg_map, api_cfg, _now_fn = _get_state(request)
     data = repo.fetch_latest_settings_snapshot()
     return build_settings_response(data, reg_map, api_cfg)
+
+
+@router.get("/api/v1/aux/live", response_model=AuxLiveResponse)
+def get_aux_live(request: Request) -> AuxLiveResponse:
+    """Return latest reading, freshness, and diagnostic per configured auxiliary device."""
+    repo, _reg_map, _api_cfg, now_fn = _get_state(request)
+    aux_cfg, aux_devices = _get_aux_state(request)
+    now_utc = now_fn()
+    configured_keys = [d.device_key for d in aux_devices.devices]
+    live_map = repo.fetch_aux_live(configured_keys or None)
+
+    items: list[AuxLiveDeviceItem] = []
+    any_data = False
+    for dev in aux_devices.devices:
+        state = live_map.get(dev.device_key)
+        reading = state.latest_reading if state is not None else None
+        diag = state.last_diagnostic if state is not None else None
+        diag_item = (
+            AuxPollDiagnosticItem(
+                ts=diag.ts,
+                ok=diag.ok,
+                latency_ms=diag.latency_ms,
+                error_message=diag.error_message,
+            )
+            if diag is not None
+            else None
+        )
+        if reading is None:
+            items.append(
+                AuxLiveDeviceItem(
+                    device_key=dev.device_key,
+                    name=dev.name,
+                    role=dev.role,
+                    has_data=False,
+                    stale=True,
+                    heating_threshold_w=dev.heating_threshold_w,
+                    active_power_min_w=dev.active_power_min_w,
+                    last_diagnostic=diag_item,
+                )
+            )
+            continue
+
+        any_data = True
+        age_s = max(0.0, round((now_utc - reading.ts).total_seconds(), 2))
+        threshold_s = dev.stale_threshold_s or aux_cfg.stale_threshold_s
+        items.append(
+            AuxLiveDeviceItem(
+                device_key=dev.device_key,
+                name=dev.name,
+                role=dev.role,
+                has_data=True,
+                ts=reading.ts,
+                age_s=age_s,
+                stale=age_s > threshold_s,
+                temp_c=reading.temp_c,
+                setpoint_c=reading.setpoint_c,
+                humidity_pct=reading.humidity_pct,
+                power_w=reading.power_w,
+                voltage_v=reading.voltage_v,
+                current_ma=reading.current_ma,
+                switch_on=reading.switch_on,
+                is_heating=reading.is_heating,
+                heating_threshold_w=dev.heating_threshold_w,
+                active_power_min_w=dev.active_power_min_w,
+                last_diagnostic=diag_item,
+            )
+        )
+
+    return AuxLiveResponse(has_data=any_data, devices=items)
+
+
+@router.get("/api/v1/aux/history", response_model=AuxHistoryResponse)
+def get_aux_history(
+    request: Request,
+    preset: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    from_ts: str | None = Query(default=None, alias="from"),
+    to_ts: str | None = Query(default=None, alias="to"),
+    device_key: str | None = None,
+    role: str | None = None,
+    bucket_minutes: int | None = Query(default=None, ge=1, le=1440),
+    tz: str | None = None,
+) -> AuxHistoryResponse:
+    """Return raw or time-bucketed auxiliary telemetry history for chart overlays."""
+    repo, _reg_map, api_cfg, now_fn = _get_state(request)
+    if start is not None and from_ts is not None:
+        raise HTTPException(status_code=422, detail="Cannot combine 'start' and 'from'.")
+    if end is not None and to_ts is not None:
+        raise HTTPException(status_code=422, detail="Cannot combine 'end' and 'to'.")
+    resolved_start = start if start is not None else from_ts
+    resolved_end = end if end is not None else to_ts
+    start_utc, end_utc, validated_tz = _resolve_window(
+        preset=preset,
+        start=resolved_start,
+        end=resolved_end,
+        tz=tz,
+        default_preset="24h",
+        allowed_presets=None,
+        api_cfg=api_cfg,
+        now_utc=now_fn(),
+    )
+    resolved_bucket_min = _resolve_aux_bucket_minutes(bucket_minutes, end_utc - start_utc)
+    rows = repo.query_aux_history(
+        start_utc,
+        end_utc,
+        device_key=device_key,
+        role=role,
+        bucket_minutes=resolved_bucket_min,
+    )
+    return AuxHistoryResponse(
+        start=start_utc,
+        end=end_utc,
+        tz=validated_tz,
+        bucket_minutes=resolved_bucket_min,
+        device_key=device_key,
+        role=role,
+        points=[AuxHistoryPointItem(**r.model_dump()) for r in rows],
+    )

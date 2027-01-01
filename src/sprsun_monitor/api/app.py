@@ -21,10 +21,13 @@ from sprsun_monitor.config import (
     RW_POOL_MAX_SIZE,
     RW_POOL_MIN_SIZE,
     ApiConfig,
+    AuxConfig,
+    AuxDevicesConfig,
     ControlConfig,
     DatabaseConfig,
     PollerConfig,
     WeatherConfig,
+    load_aux_devices,
 )
 from sprsun_monitor.registers.loader import load_register_map
 from sprsun_monitor.registers.schema import RegisterMap
@@ -66,6 +69,8 @@ def create_app(
     db_cfg: DatabaseConfig | None = None,
     weather_cfg: WeatherConfig | None = None,
     control_cfg: ControlConfig | None = None,
+    aux_cfg: AuxConfig | None = None,
+    aux_devices: AuxDevicesConfig | None = None,
     fast_interval_s: float | None = None,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
     static_dir: Path | None = None,
@@ -75,6 +80,13 @@ def create_app(
     resolved_db_cfg = db_cfg or DatabaseConfig()
     resolved_weather_cfg = weather_cfg or WeatherConfig()
     resolved_control_cfg = control_cfg if control_cfg is not None else ControlConfig()
+    resolved_aux_cfg = aux_cfg if aux_cfg is not None else AuxConfig()
+    if aux_devices is not None:
+        resolved_aux_devices = aux_devices
+    elif resolved_aux_cfg.devices_path.is_file():
+        resolved_aux_devices = load_aux_devices(resolved_aux_cfg.devices_path)
+    else:
+        resolved_aux_devices = AuxDevicesConfig()
     resolved_reg_map = reg_map or load_register_map(resolved_api_cfg.registers_path)
     resolved_fast_interval = (
         fast_interval_s if fast_interval_s is not None else PollerConfig().fast_interval_s
@@ -143,6 +155,8 @@ def create_app(
     app.state.api_cfg = resolved_api_cfg
     app.state.weather_cfg = resolved_weather_cfg
     app.state.control_cfg = resolved_control_cfg
+    app.state.aux_cfg = resolved_aux_cfg
+    app.state.aux_devices = resolved_aux_devices
     app.state.fast_interval_s = resolved_fast_interval
     app.state.now_fn = now_fn
 
