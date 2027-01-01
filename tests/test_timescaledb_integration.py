@@ -1560,3 +1560,199 @@ def test_phase4b_migration003_control_queue_cas_ttl_and_calibration() -> None:
                     (orig_cal[0], orig_cal[1], orig_cal[2], orig_cal[3]),
                 )
                 conn.commit()
+
+
+def test_phase4e_aux_migration_storage_api_and_heater_energy() -> None:
+    from pathlib import Path
+
+    from sprsun_monitor.config import AuxConfig, load_aux_devices
+    from sprsun_monitor.energy.aux_energy import integrate_dhw_heater_samples
+    from sprsun_monitor.storage.models import AuxDeviceReadingRow, AuxPollDiagnosticRow
+
+    dsn = _require_test_dsn()
+    t0 = datetime(2099, 8, 1, 18, 0, 0, tzinfo=UTC)
+    t_end = t0 + timedelta(hours=2)
+    aux_devices = load_aux_devices(
+        Path(__file__).resolve().parents[1] / "config" / "aux_devices.yaml"
+    )
+
+    readings = [
+        AuxDeviceReadingRow(
+            ts=t0,
+            device_key="indoor_thermostat",
+            role="indoor_thermostat",
+            temp_c=22.5,
+            setpoint_c=22.0,
+            switch_on=True,
+            is_heating=True,
+            raw_dps={"1": True, "2": 44, "3": 45, "104": True},
+        ),
+        AuxDeviceReadingRow(
+            ts=t0 + timedelta(minutes=1),
+            device_key="dhw_heater_plug",
+            role="dhw_heater_plug",
+            power_w=15.2,
+            voltage_v=231.0,
+            current_ma=70.0,
+            switch_on=True,
+            is_heating=False,
+            raw_dps={"1": True, "17": 0, "18": 70, "19": 152, "20": 2310},
+        ),
+        AuxDeviceReadingRow(
+            ts=t0 + timedelta(minutes=2),
+            device_key="dhw_heater_plug",
+            role="dhw_heater_plug",
+            power_w=2000.0,
+            voltage_v=230.0,
+            current_ma=8700.0,
+            switch_on=True,
+            is_heating=True,
+            raw_dps={"1": True, "17": 120, "18": 8700, "19": 20000, "20": 2300},
+        ),
+        AuxDeviceReadingRow(
+            ts=t0 + timedelta(minutes=3),
+            device_key="dhw_heater_plug",
+            role="dhw_heater_plug",
+            power_w=2000.0,
+            voltage_v=230.0,
+            current_ma=8700.0,
+            switch_on=True,
+            is_heating=True,
+            raw_dps={"1": True, "17": 120, "18": 8700, "19": 20000, "20": 2300},
+        ),
+        AuxDeviceReadingRow(
+            ts=t0 + timedelta(minutes=4),
+            device_key="dhw_heater_plug",
+            role="dhw_heater_plug",
+            power_w=14.8,
+            voltage_v=231.5,
+            current_ma=68.0,
+            switch_on=True,
+            is_heating=False,
+            raw_dps={"1": True, "17": 0, "18": 68, "19": 148, "20": 2315},
+        ),
+    ]
+    diags = [
+        AuxPollDiagnosticRow(
+            ts=t0,
+            device_key="indoor_thermostat",
+            ok=True,
+            latency_ms=19.5,
+        ),
+        AuxPollDiagnosticRow(
+            ts=t0 + timedelta(minutes=4),
+            device_key="dhw_heater_plug",
+            ok=True,
+            latency_ms=21.0,
+        ),
+    ]
+    expected_heater = integrate_dhw_heater_samples(
+        [(r.ts, r.power_w, r.is_heating) for r in readings if r.role == "dhw_heater_plug"]
+    )
+
+    with StorageRepository(dsn) as write_repo:
+        write_repo.migrate()
+        with psycopg.connect(dsn) as conn:
+            hypertables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT hypertable_name FROM timescaledb_information.hypertables"
+                ).fetchall()
+            }
+            assert "aux_device_readings" in hypertables
+
+        try:
+            write_repo.persist_aux_cycle(readings, diags)
+
+            pool = psycopg_pool.ConnectionPool(
+                conninfo=dsn,
+                min_size=1,
+                max_size=2,
+                timeout=2.5,
+                open=True,
+                kwargs={
+                    "autocommit": True,
+                    "options": "-c default_transaction_read_only=on -c statement_timeout=15000",
+                },
+            )
+            try:
+                with (
+                    pool.connection() as conn,
+                    pytest.raises(psycopg.errors.ReadOnlySqlTransaction),
+                ):
+                    conn.execute(
+                        "INSERT INTO aux_poll_diagnostics (ts, device_key, ok) "
+                        "VALUES (%s, 'ro_test', TRUE)",
+                        (t0,),
+                    )
+
+                ro_repo = ReadOnlyStorageRepository(pool)
+                sql_heater = ro_repo.query_dhw_heater_energy(t0, t_end)
+                assert sql_heater.dhw_heater_kwh == pytest.approx(
+                    expected_heater.dhw_heater_kwh
+                )
+                assert sql_heater.dhw_heater_active_hours == pytest.approx(
+                    expected_heater.dhw_heater_active_hours
+                )
+                assert sql_heater.dhw_heater_cycles == expected_heater.dhw_heater_cycles
+                assert sql_heater.dhw_heater_peak_w == pytest.approx(
+                    expected_heater.dhw_heater_peak_w
+                )
+
+                # Raw idle noise remains preserved in DB
+                raw_hist = ro_repo.query_aux_history(
+                    t0, t_end, device_key="dhw_heater_plug", bucket_minutes=1
+                )
+                assert any(
+                    p.power_w == pytest.approx(15.2) and p.is_heating is False for p in raw_hist
+                )
+
+                web_app = create_app(
+                    repo=ro_repo,
+                    api_cfg=ApiConfig(_env_file=None),  # type: ignore[call-arg]
+                    weather_cfg=WeatherConfig(_env_file=None),  # type: ignore[call-arg]
+                    aux_cfg=AuxConfig(_env_file=None),  # type: ignore[call-arg]
+                    aux_devices=aux_devices,
+                    now_fn=lambda: t0 + timedelta(minutes=5),
+                )
+                with TestClient(web_app) as client:
+                    live_res = client.get("/api/v1/aux/live")
+                    assert live_res.status_code == 200
+                    by_key = {d["device_key"]: d for d in live_res.json()["devices"]}
+                    assert by_key["indoor_thermostat"]["temp_c"] == pytest.approx(22.5)
+                    assert by_key["dhw_heater_plug"]["is_heating"] is False
+
+                    hist_res = client.get(
+                        "/api/v1/aux/history",
+                        params={
+                            "from": t0.isoformat(),
+                            "to": t_end.isoformat(),
+                            "role": "indoor_thermostat",
+                        },
+                    )
+                    assert hist_res.status_code == 200
+                    assert hist_res.json()["points"][0]["indoor_temp_c"] == pytest.approx(22.5)
+
+                    en_res = client.get(
+                        "/api/v1/energy",
+                        params={"start": t0.isoformat(), "end": t_end.isoformat(), "bucket": "raw"},
+                    )
+                    assert en_res.status_code == 200
+                    en_data = en_res.json()
+                    assert en_data["dhw_heater_kwh"] == pytest.approx(
+                        expected_heater.dhw_heater_kwh
+                    )
+                    assert en_data["totals"]["total_kwh_vi"] == pytest.approx(0.0)
+            finally:
+                pool.close()
+        finally:
+            with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "DELETE FROM aux_device_readings WHERE ts >= %s AND ts < %s",
+                    (t0, t_end),
+                )
+                conn.execute(
+                    "DELETE FROM aux_poll_diagnostics WHERE ts >= %s AND ts < %s",
+                    (t0, t_end),
+                )
+                conn.commit()
