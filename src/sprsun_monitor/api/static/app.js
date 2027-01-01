@@ -74,9 +74,12 @@ const state = {
   snapshotReason: "",
   showRefrigerant: false,
   showStateBands: true,
+  showIndoorTemp: true,
   hideConstantBits: false,
   paused: false,
   liveCache: null,
+  auxLiveCache: null,
+  auxHistoryCache: null,
   todayEnergyKwh: undefined, // number | null | "zero"
   todayScop: null,
   todayDate: null,
@@ -453,6 +456,72 @@ function renderTodayEnergy() {
     el.textContent = t("kpi.today", { value: "—" });
   } else {
     el.textContent = t("kpi.today", { value: formatUnit(state.todayEnergyKwh, 2, "kWh") });
+  }
+}
+
+function renderAuxLive(auxLive) {
+  state.auxLiveCache = auxLive;
+  const devices = Array.isArray(auxLive?.devices) ? auxLive.devices : [];
+  const thermo = devices.find((d) => d.role === "indoor_thermostat") || null;
+  const plug = devices.find((d) => d.role === "dhw_heater_plug") || null;
+
+  const indoorTempEl = $("aux-indoor-temp");
+  const indoorSetpEl = $("aux-indoor-setpoint");
+  const indoorBadgeEl = $("aux-indoor-badge");
+  if (thermo && thermo.has_data) {
+    if (indoorTempEl) indoorTempEl.textContent = formatUnit(thermo.temp_c, 1, "°C");
+    if (indoorSetpEl) {
+      indoorSetpEl.textContent = t("aux.setpoint", {
+        value: formatUnit(thermo.setpoint_c, 1, "°C"),
+      });
+    }
+    if (indoorBadgeEl) {
+      const age = formatAge(thermo.age_s);
+      indoorBadgeEl.textContent = thermo.stale ? t("aux.stale", { age }) : t("aux.live", { age });
+      indoorBadgeEl.className = `badge aux-freshness ${thermo.stale ? "is-stale" : "is-ok"}`;
+    }
+  } else {
+    if (indoorTempEl) indoorTempEl.textContent = "—";
+    if (indoorSetpEl) indoorSetpEl.textContent = t("aux.setpoint", { value: "—" });
+    if (indoorBadgeEl) {
+      indoorBadgeEl.textContent = t("aux.noData");
+      indoorBadgeEl.className = "badge aux-freshness";
+    }
+  }
+
+  const heaterPowerEl = $("aux-heater-power");
+  const heaterMetaEl = $("aux-heater-meta");
+  const heaterStatusEl = $("aux-heater-status");
+  const heaterBadgeEl = $("aux-heater-badge");
+  if (plug && plug.has_data) {
+    if (heaterPowerEl) heaterPowerEl.textContent = formatUnit(plug.power_w, 0, "W");
+    if (heaterMetaEl) {
+      heaterMetaEl.textContent = t("aux.plugMeta", {
+        voltage: formatUnit(plug.voltage_v, 1, "V"),
+        current: formatUnit(plug.current_ma, 0, "mA"),
+      });
+    }
+    if (heaterStatusEl) {
+      const heating = plug.is_heating === true;
+      heaterStatusEl.textContent = t(heating ? "aux.heating" : "aux.idle");
+      heaterStatusEl.className = `pill aux-heater-pill ${heating ? "is-heating" : "is-idle"}`;
+    }
+    if (heaterBadgeEl) {
+      const age = formatAge(plug.age_s);
+      heaterBadgeEl.hidden = false;
+      heaterBadgeEl.textContent = plug.stale ? t("aux.stale", { age }) : t("aux.live", { age });
+      heaterBadgeEl.className = `badge aux-freshness ${plug.stale ? "is-stale" : "is-ok"}`;
+    }
+  } else {
+    if (heaterPowerEl) heaterPowerEl.textContent = "—";
+    if (heaterMetaEl) heaterMetaEl.textContent = "—";
+    if (heaterStatusEl) {
+      heaterStatusEl.textContent = t("aux.noData");
+      heaterStatusEl.className = "pill aux-heater-pill is-idle";
+    }
+    if (heaterBadgeEl) {
+      heaterBadgeEl.hidden = true;
+    }
   }
 }
 
@@ -861,8 +930,18 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
     resolution: state.telemetryRes,
     model: state.model,
   };
-  const telemetry = await api.getTelemetry(params, "telemetry");
+  const [telRes, auxHistRes] = await Promise.allSettled([
+    api.getTelemetry(params, "telemetry"),
+    api.getAuxHistory({ ...buildWindowParams(), role: "indoor_thermostat" }, "aux-history"),
+  ]);
+  if (telRes.status === "rejected") {
+    throw telRes.reason;
+  }
+  const telemetry = telRes.value;
   if (!telemetry) return; // Aborted
+  if (auxHistRes.status === "fulfilled" && auxHistRes.value) {
+    state.auxHistoryCache = auxHistRes.value;
+  }
 
   state.telemetryCache = telemetry;
   state.telemetryCacheKey = buildTelemetryCacheKey(state.telemetryRes);
@@ -874,21 +953,23 @@ async function fetchFullOverview({ resetZoom = false } = {}) {
   charts.renderOverview(telemetry, state.metadata, {
     showRefrigerant: state.showRefrigerant,
     showStateBands: state.showStateBands,
+    showIndoorTemp: state.showIndoorTemp,
+    auxHistory: state.auxHistoryCache,
     preserveZoom: !resetZoom,
     tz: state.tz,
   });
 }
 
 async function refreshLive() {
-  // Always pass selected model on /api/v1/live
-  try {
-    const live = await api.getLive({ model: state.model });
-    if (!live) return; // Aborted
-    renderLiveKpis(live);
-    if (liveError && bannerMessage === liveError) hideBanner();
-    liveError = null;
-  } catch (err) {
-    // A rendering bug must not stop startup from loading history and polling.
+  const [liveRes, auxRes] = await Promise.allSettled([
+    api.getLive({ model: state.model }),
+    api.getAuxLive(),
+  ]);
+  if (auxRes.status === "fulfilled" && auxRes.value) {
+    renderAuxLive(auxRes.value);
+  }
+  if (liveRes.status === "rejected") {
+    const err = liveRes.reason;
     if (!(err instanceof ApiError)) {
       console.error(err);
       return;
@@ -896,7 +977,13 @@ async function refreshLive() {
     renderLiveKpis(state.liveCache ? { ...state.liveCache, is_stale: true } : { has_data: false });
     liveError = () => t("banner.liveFailed", { status: statusLabel(err), detail: err.detail });
     showBanner(liveError, { isError: true });
+    return;
   }
+  const live = liveRes.value;
+  if (!live) return; // Aborted
+  renderLiveKpis(live);
+  if (liveError && bannerMessage === liveError) hideBanner();
+  liveError = null;
 }
 
 function renderForecastPanel() {
@@ -1008,6 +1095,8 @@ async function pollLiveAndTail() {
     charts.renderOverview(merged, state.metadata, {
       showRefrigerant: state.showRefrigerant,
       showStateBands: state.showStateBands,
+      showIndoorTemp: state.showIndoorTemp,
+      auxHistory: state.auxHistoryCache,
       preserveZoom: true,
       tz: state.tz,
     });
@@ -1101,6 +1190,38 @@ function renderEnergySummaryAndChart(energy) {
   $("en-heat-stby").textContent = formatUnit(heatStbyKwh, 2, "kWh");
   $("en-coverage").textContent = `${formatUnit(energy.coverage_pct, 1, "%")} (${formatUnit(energy.valid_hours, 1, "h")})`;
   $("en-run-gaps").textContent = `${formatUnit(energy.compressor_run_hours, 1, "h")} / ${energy.gap_capped_count} ${pluralize(energy.gap_capped_count, PLURALS.gap)}`;
+
+  const heaterValEl = $("en-dhw-heater");
+  const heaterSubEl = $("en-dhw-heater-sub");
+  const combinedValEl = $("en-total-with-heater");
+  const combinedSubEl = $("en-total-with-heater-sub");
+  const hasHeater = energy.dhw_heater_kwh !== null && energy.dhw_heater_kwh !== undefined;
+  if (hasHeater) {
+    if (heaterValEl) heaterValEl.textContent = formatUnit(energy.dhw_heater_kwh, 2, "kWh");
+    if (heaterSubEl) {
+      const cycles = energy.dhw_heater_cycles ?? 0;
+      heaterSubEl.textContent = t("energy.dhwHeaterSub", {
+        hours: formatUnit(energy.dhw_heater_active_hours ?? 0, 2, "h"),
+        cycles,
+        cycleWord: pluralize(cycles, PLURALS.cycle),
+        peak: formatUnit(energy.dhw_heater_peak_w ?? 0, 0, "W"),
+      });
+    }
+    if (combinedValEl) {
+      combinedValEl.textContent = formatUnit(energy.total_electric_with_heater_kwh, 2, "kWh");
+    }
+    if (combinedSubEl) {
+      combinedSubEl.textContent = t("energy.totalWithHeaterSub", {
+        hp: formatUnit(totalKwh, 2, "kWh"),
+        heater: formatUnit(energy.dhw_heater_kwh, 2, "kWh"),
+      });
+    }
+  } else {
+    if (heaterValEl) heaterValEl.textContent = "—";
+    if (heaterSubEl) heaterSubEl.textContent = t("energy.dhwHeaterNoData");
+    if (combinedValEl) combinedValEl.textContent = "—";
+    if (combinedSubEl) combinedSubEl.textContent = "—";
+  }
 
   charts.renderEnergy(energy, { tz: state.tz });
 }
@@ -1549,6 +1670,8 @@ function rerenderActiveTabFromCache() {
     charts.renderOverview(state.telemetryCache, state.metadata, {
       showRefrigerant: state.showRefrigerant,
       showStateBands: state.showStateBands,
+      showIndoorTemp: state.showIndoorTemp,
+      auxHistory: state.auxHistoryCache,
       preserveZoom: true,
       tz: state.tz,
     });
@@ -1600,6 +1723,7 @@ function setLanguage(lang, { rerender = true } = {}) {
   renderDeviceSubtitle();
   renderTodayEnergy();
   renderLiveKpis(state.liveCache);
+  renderAuxLive(state.auxLiveCache);
   if (bannerMessage) $("error-banner-text").textContent = bannerMessage();
   requestAnimationFrame(() => {
     syncNavIndicator();
@@ -1616,6 +1740,7 @@ function setLanguage(lang, { rerender = true } = {}) {
 async function loadActiveTab({ resetZoom = false } = {}) {
   api.abort("telemetry");
   api.abort("telemetry-tail");
+  api.abort("aux-history");
   api.abort("diagnostics-relays");
   api.abort("energy");
   api.abort("energy-profile");
@@ -1896,6 +2021,8 @@ function bindEvents() {
       charts.renderOverview(state.telemetryCache, state.metadata, {
         showRefrigerant: state.showRefrigerant,
         showStateBands: state.showStateBands,
+        showIndoorTemp: state.showIndoorTemp,
+        auxHistory: state.auxHistoryCache,
         preserveZoom: true,
         tz: state.tz,
       });
@@ -1908,6 +2035,22 @@ function bindEvents() {
       charts.renderOverview(state.telemetryCache, state.metadata, {
         showRefrigerant: state.showRefrigerant,
         showStateBands: state.showStateBands,
+        showIndoorTemp: state.showIndoorTemp,
+        auxHistory: state.auxHistoryCache,
+        preserveZoom: true,
+        tz: state.tz,
+      });
+    }
+  });
+
+  $("toggle-indoor-temp")?.addEventListener("change", (e) => {
+    state.showIndoorTemp = e.target.checked;
+    if (state.telemetryCache) {
+      charts.renderOverview(state.telemetryCache, state.metadata, {
+        showRefrigerant: state.showRefrigerant,
+        showStateBands: state.showStateBands,
+        showIndoorTemp: state.showIndoorTemp,
+        auxHistory: state.auxHistoryCache,
         preserveZoom: true,
         tz: state.tz,
       });

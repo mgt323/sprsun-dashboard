@@ -70,6 +70,7 @@
   --chart-inactive: #a1a1aa;
   --series-dhw: #7548c2;
   --series-coil: #b83b6e;
+  --series-indoor: #15803d;
   --series-delta-t: #0f766e;
   --series-bleed: #b4690e;
   --series-comp: #2b6cb0;
@@ -141,6 +142,7 @@
   --chart-inactive: #525258;
   --series-dhw: #b494e8;
   --series-coil: #d9779b;
+  --series-indoor: #84cc16;
   --series-delta-t: #4eb8a8;
   --series-bleed: #e09f3e;
   --series-comp: #5d93d6;
@@ -1868,6 +1870,111 @@ summary:focus-visible {
   font-size: 12px;
 }
 
+/* Phase 4e Auxiliary LAN Devices Strip & Separated Energy Heater Row */
+.aux-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+}
+
+.aux-card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px 16px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.aux-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aux-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.aux-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.aux-freshness.is-stale {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.aux-freshness.is-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: transparent;
+}
+
+.aux-heater-pill {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: var(--radius-inner);
+}
+
+.aux-heater-pill.is-heating {
+  background: var(--state-heating-bg);
+  color: var(--state-heating-fg);
+  border-color: var(--state-heating-border);
+}
+
+.aux-heater-pill.is-idle {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
+.aux-primary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+}
+
+.aux-value {
+  font-family: var(--font-mono);
+  font-size: clamp(18px, 1.4vw, 22px);
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.aux-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-aux-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mini-sub {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .energy-scatter-grid .panel-card {
   margin-bottom: 0;
   min-width: 0;
@@ -2278,6 +2385,14 @@ summary:focus-visible {
   .summary-row,
   #diag-summary-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .aux-strip,
+  .energy-aux-row {
+    grid-template-columns: 1fr;
+  }
+  .energy-aux-row .mini-stat + .mini-stat {
+    border-left: 0;
+    border-top: 1px solid var(--border);
   }
   .mini-stat {
     border-left: 0;

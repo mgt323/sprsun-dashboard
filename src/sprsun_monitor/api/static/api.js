@@ -189,6 +189,15 @@ export class ApiClient {
     return this.get("settings", "/api/v1/settings");
   }
 
+  // Phase 4e read-only auxiliary LAN telemetry endpoints
+  getAuxLive() {
+    return this.get("aux-live", "/api/v1/aux/live");
+  }
+
+  getAuxHistory(params = {}, slot = "aux-history") {
+    return this.get(slot, "/api/v1/aux/history", params);
+  }
+
   // Phase 4b/4c control & calibration endpoints
   getControlStatus() {
     return this.get("control-status", "/api/v1/control/status");

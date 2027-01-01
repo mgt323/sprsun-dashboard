@@ -35,6 +35,7 @@ const PALETTE = {
   get outdoor() { return cssVar("--accent"); },
   get dhw() { return cssVar("--series-dhw"); },
   get coil() { return cssVar("--series-coil"); },
+  get indoor() { return cssVar("--series-indoor"); },
   get deltaT() { return cssVar("--series-delta-t"); },
   get bleed() { return cssVar("--series-bleed"); },
   get dischargeGas() { return cssVar("--series-rps"); },
@@ -436,6 +437,8 @@ export class DashboardCharts {
     const {
       showRefrigerant = false,
       showStateBands = true,
+      showIndoorTemp = true,
+      auxHistory = null,
       preserveZoom = false,
       tz = "UTC",
     } = options;
@@ -479,6 +482,8 @@ export class DashboardCharts {
     if (tempsChart) {
       this._renderTempsChart(tempsChart, telemetry, tsMs, metaBySeriesKey, {
         showRefrigerant,
+        showIndoorTemp,
+        auxHistory,
         dataZoom,
         fmt,
         theme,
@@ -630,7 +635,7 @@ export class DashboardCharts {
   }
 
   _renderTempsChart(chart, telemetry, tsMs, metaBySeriesKey, ctx) {
-    const { showRefrigerant, dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
+    const { showRefrigerant, showIndoorTemp, auxHistory, dataZoom, fmt, theme, markAreaData, stateByTs } = ctx;
     const s = telemetry.series;
     const gc = telemetry.resolution === "raw" ? telemetry.gap_capped : null;
 
@@ -677,6 +682,33 @@ export class DashboardCharts {
         data: buildTimeSeriesData(tsMs, s.outdoor_temp_c, gc),
       },
     ];
+
+    if (showIndoorTemp && Array.isArray(auxHistory?.points) && auxHistory.points.length > 0) {
+      const indoorPts = [];
+      let prevMs = null;
+      const gapMs = Math.max(5, (auxHistory.bucket_minutes || 1) * 3) * 60_000;
+      for (const pt of auxHistory.points) {
+        if (pt.indoor_temp_c === null || pt.indoor_temp_c === undefined) continue;
+        const pMs = Date.parse(pt.ts);
+        if (Number.isNaN(pMs)) continue;
+        if (prevMs !== null && pMs - prevMs > gapMs) {
+          indoorPts.push([pMs - 1, null]);
+        }
+        indoorPts.push([pMs, pt.indoor_temp_c]);
+        prevMs = pMs;
+      }
+      if (indoorPts.length > 0) {
+        series.push({
+          id: "aux_indoor_temp_c",
+          name: t("series.indoorTemp"),
+          type: "line",
+          showSymbol: false,
+          lineStyle: { width: 2 },
+          itemStyle: { color: PALETTE.indoor },
+          data: indoorPts,
+        });
+      }
+    }
 
     if (showRefrigerant) {
       series.push(

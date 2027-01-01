@@ -206,6 +206,32 @@
 
     <!-- Tab 1: Overview -->
     <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <section class="aux-strip" id="aux-live-strip" data-i18n-aria-label="aux.sectionAria" aria-label="Pomocnicze urządzenia LAN">
+        <article class="aux-card" id="aux-indoor-card">
+          <div class="aux-header">
+            <span class="aux-label" data-i18n="aux.indoorLabel">Temp. wewnętrzna (T_wewn)</span>
+            <span class="badge aux-freshness" id="aux-indoor-badge" data-i18n="aux.noData">Brak danych</span>
+          </div>
+          <div class="aux-primary-row">
+            <span class="aux-value" id="aux-indoor-temp">—</span>
+            <span class="aux-meta" id="aux-indoor-setpoint">Nastawa: —</span>
+          </div>
+        </article>
+        <article class="aux-card" id="aux-dhw-heater-card">
+          <div class="aux-header">
+            <span class="aux-label" data-i18n="aux.dhwHeaterLabel">Grzałka CWU</span>
+            <div class="aux-badges">
+              <span class="pill aux-heater-pill is-idle" id="aux-heater-status" data-i18n="aux.noData">Brak danych</span>
+              <span class="badge aux-freshness" id="aux-heater-badge" hidden>—</span>
+            </div>
+          </div>
+          <div class="aux-primary-row">
+            <span class="aux-value" id="aux-heater-power">—</span>
+            <span class="aux-meta" id="aux-heater-meta">—</span>
+          </div>
+        </article>
+      </section>
+
       <div class="live-grid">
         <article class="panel-card circuit" id="circuit">
           <div class="circuit-heading">
@@ -431,6 +457,10 @@
               <input type="checkbox" id="toggle-refrigerant">
               <span data-i18n="overview.refrigToggle">Parownik i układ chłodniczy</span>
             </label>
+            <label class="inline-check" data-i18n-title="overview.indoorToggleTitle" title="Pokaż lub ukryj serię temperatury wewnętrznej z termostatu">
+              <input type="checkbox" id="toggle-indoor-temp" checked>
+              <span data-i18n="overview.indoorToggle">Temp. wewn. (T_wewn)</span>
+            </label>
           </div>
         </div>
         <div class="chart-box chart-tall" id="chart-temps" role="img" data-i18n-aria-label="charts.tempsAria" aria-label="Wykres temperatur w czasie"></div>
@@ -469,6 +499,19 @@
         <div class="mini-stat"><span class="mini-label" data-i18n="energy.heatStby">Grzałki + Elektronika</span><strong id="en-heat-stby">—</strong></div>
         <div class="mini-stat"><span class="mini-label" data-i18n="energy.coverage">Pokrycie</span><strong id="en-coverage">—</strong></div>
         <div class="mini-stat"><span class="mini-label" data-i18n="energy.runGaps">Praca sprężarki / luki</span><strong id="en-run-gaps">—</strong></div>
+      </div>
+
+      <div class="summary-row energy-aux-row" id="energy-aux-row">
+        <div class="mini-stat">
+          <span class="mini-label" data-i18n="energy.dhwHeater">Grzałka CWU</span>
+          <strong id="en-dhw-heater">—</strong>
+          <span class="mini-sub" id="en-dhw-heater-sub" data-i18n="energy.dhwHeaterNoData">Brak danych z gniazdka grzałki</span>
+        </div>
+        <div class="mini-stat">
+          <span class="mini-label" data-i18n="energy.totalWithHeater">Pompa + Grzałka CWU</span>
+          <strong id="en-total-with-heater">—</strong>
+          <span class="mini-sub" id="en-total-with-heater-sub">—</span>
+        </div>
       </div>
 
       <div class="panel-card">

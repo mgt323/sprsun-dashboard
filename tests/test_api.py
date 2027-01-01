@@ -909,6 +909,13 @@ def test_static_dashboard_and_vendored_echarts_cache_headers(
     assert 'id="energy-cal-month-select"' in index_res.text
     assert 'id="energy-cal-year-select"' in index_res.text
     assert 'id="chart-energy-calendar"' in index_res.text
+    assert 'id="aux-live-strip"' in index_res.text
+    assert 'id="aux-indoor-temp"' in index_res.text
+    assert 'id="aux-heater-power"' in index_res.text
+    assert 'id="toggle-indoor-temp"' in index_res.text
+    assert 'id="energy-aux-row"' in index_res.text
+    assert 'id="en-dhw-heater"' in index_res.text
+    assert 'id="en-total-with-heater"' in index_res.text
     assert 'id="tz-pill"' not in index_res.text
     assert 'class="controls-bar"' not in index_res.text
     kpi_hydraulics = index_res.text.split('id="kpi-hydraulics"', 1)[1].split("</article>", 1)[0]

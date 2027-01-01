@@ -305,6 +305,18 @@ export const PLURALS = {
       other: "steps",
     },
   },
+  cycle: {
+    pl: {
+      one: "cykl",
+      few: "cykle",
+      many: "cykli",
+      other: "cyklu",
+    },
+    en: {
+      one: "cycle",
+      other: "cycles",
+    },
+  },
 };
 
 export function pluralize(count, keyOrForms, lang = currentLang) {
@@ -1191,6 +1203,25 @@ const MESSAGES = {
     "audit.emptyAudit": "Brak wpisów w rejestrze audytu",
     "audit.loadingTimeline": "Wczytywanie zdarzeń…",
     "audit.timelineError": "Nie udało się pobrać zdarzeń",
+
+    "aux.sectionAria": "Pomocnicze urządzenia LAN",
+    "aux.indoorLabel": "Temp. wewnętrzna (T_wewn)",
+    "aux.setpoint": "Nastawa: {value}",
+    "aux.dhwHeaterLabel": "Grzałka CWU",
+    "aux.heating": "Grzeje",
+    "aux.idle": "Czuwanie",
+    "aux.noData": "Brak danych",
+    "aux.live": "OK · {age}",
+    "aux.stale": "Nieaktualne · {age}",
+    "aux.plugMeta": "Napięcie: {voltage} · Prąd: {current}",
+    "overview.indoorToggle": "Temp. wewn. (T_wewn)",
+    "overview.indoorToggleTitle": "Pokaż lub ukryj serię temperatury wewnętrznej z termostatu",
+    "series.indoorTemp": "T_wewn (termostat)",
+    "energy.dhwHeater": "Grzałka CWU",
+    "energy.dhwHeaterSub": "{hours} · {cycles} {cycleWord} · szczyt {peak}",
+    "energy.dhwHeaterNoData": "Brak danych z gniazdka grzałki",
+    "energy.totalWithHeater": "Pompa + Grzałka CWU",
+    "energy.totalWithHeaterSub": "Pompa ({hp}) + grzałka CWU ({heater}) · COP pompy bez zmian",
   },
   en: {
     "doc.title": "Sprsun Heat Pump Monitor",
@@ -1739,6 +1770,25 @@ const MESSAGES = {
     "audit.emptyAudit": "No audit log entries yet",
     "audit.loadingTimeline": "Loading events…",
     "audit.timelineError": "Failed to load events",
+
+    "aux.sectionAria": "Auxiliary LAN devices",
+    "aux.indoorLabel": "Indoor Temp (T_wewn)",
+    "aux.setpoint": "Setpoint: {value}",
+    "aux.dhwHeaterLabel": "DHW Immersion Heater",
+    "aux.heating": "Heating",
+    "aux.idle": "Standby",
+    "aux.noData": "No data",
+    "aux.live": "OK · {age}",
+    "aux.stale": "Stale · {age}",
+    "aux.plugMeta": "Voltage: {voltage} · Current: {current}",
+    "overview.indoorToggle": "Indoor (T_wewn)",
+    "overview.indoorToggleTitle": "Show or hide indoor thermostat temperature series",
+    "series.indoorTemp": "Indoor (thermostat)",
+    "energy.dhwHeater": "DHW Immersion Heater",
+    "energy.dhwHeaterSub": "{hours} · {cycles} {cycleWord} · peak {peak}",
+    "energy.dhwHeaterNoData": "No heater plug data yet",
+    "energy.totalWithHeater": "Heat Pump + DHW Heater",
+    "energy.totalWithHeaterSub": "Heat pump ({hp}) + DHW heater ({heater}) · HP COP unchanged",
   },
 };
 
