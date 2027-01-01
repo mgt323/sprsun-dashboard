@@ -23,6 +23,7 @@ from sprsun_monitor.config import (
     MAX_COMMAND_TTL_S,
     MIN_COMMAND_TTL_S,
     ApiConfig,
+    AuxConfig,
     CliConfig,
     ConnectionConfig,
     ControlConfig,
@@ -30,7 +31,9 @@ from sprsun_monitor.config import (
     PollerConfig,
     ScanRange,
     WeatherConfig,
+    load_aux_devices,
     parse_range_spec,
+    resolve_aux_device_key,
     validate_iana_timezone,
 )
 from sprsun_monitor.discovery.compare import (
@@ -78,9 +81,15 @@ calibration_app = typer.Typer(
     help="Inspect and edit DB-backed power and COP calibration constants.",
     no_args_is_help=True,
 )
+aux_app = typer.Typer(
+    name="aux",
+    help="Auxiliary local LAN Tuya telemetry commands (read-only).",
+    no_args_is_help=True,
+)
 app.add_typer(db_app, name="db")
 app.add_typer(control_app, name="control")
 app.add_typer(calibration_app, name="calibration")
+app.add_typer(aux_app, name="aux")
 console = Console()
 
 _SINCE_RE = re.compile(r"^(\d+)([mhd])$")
@@ -2006,3 +2015,186 @@ def calibration_set(
         typer.echo(json.dumps(updated, indent=2))
     else:
         console.print(f"[green]Calibration updated[/green] updated_at={updated.get('updated_at')}")
+
+
+@aux_app.command(name="validate")
+def aux_validate(
+    config: Annotated[
+        Path | None, typer.Option("--config", help="Override aux_devices.yaml path.")
+    ] = None,
+    require_keys: Annotated[
+        bool,
+        typer.Option("--require-keys", help="Exit non-zero if any key_env is missing or != 16."),
+    ] = False,
+) -> None:
+    """Validate `config/aux_devices.yaml` and check `key_env` presence/length (redacted)."""
+    aux_cfg = AuxConfig()
+    cfg_path = config if config is not None else aux_cfg.devices_path
+    if not cfg_path.is_file():
+        console.print(f"[red]Aux devices config not found:[/red] {cfg_path}")
+        raise typer.Exit(code=1)
+
+    try:
+        devices_cfg = load_aux_devices(cfg_path)
+    except Exception as exc:
+        console.print(f"[red]Invalid aux devices config {cfg_path}:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title=f"Auxiliary Devices Config ({cfg_path})")
+    table.add_column("Device Key", style="bold")
+    table.add_column("Role", style="cyan")
+    table.add_column("IP")
+    table.add_column("Key Env")
+    table.add_column("Key Status")
+
+    has_key_issue = False
+    for device in devices_cfg.devices:
+        key_val, warnings = resolve_aux_device_key(device)
+        if key_val is None:
+            has_key_issue = True
+            key_status = "[yellow]missing[/yellow]"
+        elif len(key_val) != 16:
+            has_key_issue = True
+            key_status = f"[yellow]len={len(key_val)} (expected 16)[/yellow]"
+        else:
+            key_status = "[green]OK (16 chars, redacted)[/green]"
+        table.add_row(device.device_key, device.role, device.ip, device.key_env, key_status)
+        for warning in warnings:
+            console.print(f"[yellow]Warning:[/yellow] {warning}")
+
+    console.print(table)
+    console.print(
+        f"[green]Valid aux devices config:[/green] {len(devices_cfg.devices)} device(s)."
+    )
+    if require_keys and has_key_issue:
+        raise typer.Exit(code=1)
+
+
+@aux_app.command(name="poll")
+def aux_poll(
+    mock: Annotated[
+        bool, typer.Option("--mock", help="Use offline mock auxiliary LAN devices.")
+    ] = False,
+    once: Annotated[
+        bool, typer.Option("--once", help="Run one polling cycle and exit.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Do not connect to DB or write heartbeat.")
+    ] = False,
+    config: Annotated[
+        Path | None, typer.Option("--config", help="Override aux_devices.yaml path.")
+    ] = None,
+    db_url: Annotated[
+        str | None, typer.Option("--db-url", help="Override TimescaleDB DSN.")
+    ] = None,
+    interval: Annotated[
+        float | None, typer.Option("--interval", help="Override poll interval (seconds).")
+    ] = None,
+) -> None:
+    """Run the strictly read-only auxiliary LAN telemetry polling worker."""
+    from sprsun_monitor.aux_devices import (
+        AuxPollerService,
+        MockAuxTransport,
+        ReadOnlyTuyaClient,
+    )
+
+    aux_defaults = AuxConfig()
+    updates: dict[str, object] = {}
+    if config is not None:
+        updates["devices_path"] = config
+    if interval is not None:
+        updates["poll_interval_s"] = interval
+    if dry_run:
+        updates["heartbeat_path"] = None
+    aux_cfg = aux_defaults.model_copy(update=updates) if updates else aux_defaults
+
+    if not aux_cfg.devices_path.is_file():
+        console.print(f"[red]Aux devices config not found:[/red] {aux_cfg.devices_path}")
+        raise typer.Exit(code=1)
+    devices_cfg = load_aux_devices(aux_cfg.devices_path)
+
+    transport = (
+        MockAuxTransport()
+        if mock
+        else ReadOnlyTuyaClient(
+            socket_timeout_s=aux_cfg.socket_timeout_s,
+            max_retries=aux_cfg.max_retries,
+        )
+    )
+    mock_env = (
+        {dev.key_env: "0123456789abcdef" for dev in devices_cfg.devices} if mock else None
+    )
+
+    repo: StorageRepository | None = None
+    if not dry_run:
+        db_cfg = _build_db_config(db_url)
+        repo = StorageRepository(
+            db_cfg.build_dsn(),
+            connect_timeout_s=db_cfg.connect_timeout_s,
+            statement_timeout_ms=db_cfg.statement_timeout_ms,
+        )
+
+    try:
+        service = AuxPollerService(
+            transport,
+            devices_cfg,
+            repo,
+            aux_cfg,
+            environ=mock_env,
+            env_file=None if mock else Path(".env"),
+        )
+        if once:
+            cycle = service.poll_once(migrate=not dry_run, persist=not dry_run)
+            table = Table(
+                title=(
+                    f"Aux Poll Cycle ({cycle.ok_count}/{len(cycle.diagnostics)} OK, "
+                    f"{'dry-run' if dry_run else 'persisted'})"
+                )
+            )
+            table.add_column("Device", style="bold")
+            table.add_column("Role", style="cyan")
+            table.add_column("Temp °C", justify="right")
+            table.add_column("Setp °C", justify="right")
+            table.add_column("Power W", justify="right")
+            table.add_column("Heating")
+            table.add_column("Status")
+
+            by_key = {r.device_key: r for r in cycle.readings}
+            for diag in cycle.diagnostics:
+                r = by_key.get(diag.device_key)
+                if r is None:
+                    table.add_row(
+                        diag.device_key,
+                        "-",
+                        "-",
+                        "-",
+                        "-",
+                        "-",
+                        f"[red]ERR: {diag.error_message or 'failed'}[/red]",
+                    )
+                else:
+                    table.add_row(
+                        r.device_key,
+                        r.role,
+                        f"{r.temp_c:.1f}" if r.temp_c is not None else "-",
+                        f"{r.setpoint_c:.1f}" if r.setpoint_c is not None else "-",
+                        f"{r.power_w:.1f}" if r.power_w is not None else "-",
+                        str(r.is_heating) if r.is_heating is not None else "-",
+                        f"[green]OK ({diag.latency_ms:.0f} ms)[/green]"
+                        if diag.latency_ms is not None
+                        else "[green]OK[/green]",
+                    )
+            console.print(table)
+            if cycle.ok_count == 0 and len(cycle.diagnostics) > 0:
+                raise typer.Exit(code=1)
+            return
+
+        console.print(
+            f"[green]Starting aux telemetry worker[/green] "
+            f"(interval={aux_cfg.poll_interval_s}s, mode={'mock' if mock else 'live'}, "
+            f"storage={'dry-run' if dry_run else 'timescaledb'})."
+        )
+        service.run_forever()
+    finally:
+        if repo is not None:
+            repo.close()

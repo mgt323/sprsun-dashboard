@@ -17,6 +17,7 @@ dependencies = [
     "uvicorn>=0.34",
     "tzdata>=2024.2",
     "httpx>=0.28",
+    "tinytuya>=1.16",
 ]
 
 [dependency-groups]
