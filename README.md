@@ -5,8 +5,9 @@ stack for a **Sprsun Select CGK-025V3L** (3-phase, R32, Carel FW 2325) accessed 
 **Elfin-EW11/EW11A** RS485↔Modbus TCP gateway (`192.168.0.207:502`, Unit ID `1`).
 
 See [docs/STATUS.md](docs/STATUS.md) for full engineering history, physical hydraulic topology,
-Modbus register caveats, and open items, and [docs/registers_reference.md](docs/registers_reference.md)
-for the complete Carel FW 2325 register map (`FC01`/`FC02`/`FC03`) and unconfirmed items.
+Modbus register caveats, and open items, [docs/registers_reference.md](docs/registers_reference.md)
+for the complete Carel FW 2325 register map (`FC01`/`FC02`/`FC03`) and unconfirmed items, and the
+CLI references for [Bash](docs/cli_reference_bash.md) and [PowerShell](docs/cli_reference_powershell.md).
 
 ## Safety Guarantee (Quarantined Write Gate)
 
@@ -22,15 +23,15 @@ for the complete Carel FW 2325 register map (`FC01`/`FC02`/`FC03`) and unconfirm
 
 ## Quickstart (Docker Compose)
 
-```powershell
+```bash
 uv sync --all-groups
-Copy-Item .env.example .env
+cp .env.example .env
 ```
 
 Set a strong `SPRSUN_DB_PASSWORD` in `.env`, then start the full stack (`timescaledb`, `poller`,
-`weather`, `api`):
+`weather`, `api`, `aux`):
 
-```powershell
+```bash
 docker compose up -d
 uv run sprsun db status
 uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
@@ -45,11 +46,11 @@ uv run sprsun energy --since 7d --bucket 1d --tz Europe/Warsaw
 - **Scoped dashboard redeploy** (leaves `poller`, `timescaledb`, and `weather` untouched; if you
   change `SPRSUN_CONTROL_ENABLED` in `.env`, also recreate `poller` with
   `docker compose up -d --no-deps --force-recreate poller`):
-  ```powershell
-  docker compose build api; if ($?) { docker compose up -d --no-deps api }
+  ```bash
+  docker compose build api && docker compose up -d --no-deps api
   ```
 - **Local dev server:**
-  ```powershell
+  ```bash
   uv run sprsun serve --host 127.0.0.1 --port 8080 --display-tz Europe/Warsaw
   ```
 - **Manual DB migration:** `uv run sprsun db migrate` (also runs automatically on startup).
@@ -119,19 +120,19 @@ ground truth and modeling caveats (idle current offset, `D05`/`D08`/`D09`, froze
 
 Offline commands (no Docker or live hardware required):
 
-```powershell
+```bash
 uv run sprsun validate
 uv run sprsun poll --mock --once --dry-run
 uv run sprsun energy --replay dumps/session.jsonl
-uv run ruff check src tests; if ($?) { uv run pytest -v }
+uv run ruff check src tests && uv run pytest -v
 ```
 
 Opt-in TimescaleDB integration tests **must** target an isolated `sprsun_test` database:
 
-```powershell
+```bash
 docker compose exec timescaledb psql -U sprsun -d postgres -c "CREATE DATABASE sprsun_test;"
-$env:SPRSUN_TEST_DB_URL = "postgresql://sprsun:<password>@127.0.0.1:5432/sprsun_test"
-uv run pytest -m integration -v
+SPRSUN_TEST_DB_URL="postgresql://sprsun:<password>@127.0.0.1:5432/sprsun_test" \
+  uv run pytest -m integration -v
 ```
 
 ## Status & Roadmap
@@ -145,9 +146,10 @@ uv run pytest -m integration -v
 | **3.2** | Polish default localization & live `PL \| EN` switcher | Done (merged) |
 | **3.3** | Open-Meteo `weather` service, frost risk, estimated COP / Carnot analytics | Done (merged) |
 | **3.4** | Graphite UI rework, animated schematic, 48 h forecast, chart theming & polish | Done (merged) |
-| **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (live-verified / PR #9) |
+| **4a — Configuration Map (RO)** | Read/map Carel setpoint registers (`FC01`/`FC03`: curve, hysteresis, pump mode, defrost, RTC, `Timezone`), full `config_snapshots`, read-only Settings UI tab (zero risk; resolves `Timezone`, builds catalog for 4b/AI) | Done (merged / PR #9) |
 | **4b — Write Gateway (Backend + CLI)** | Write auth, `poller` command queue, verified-register `allowlist`, read-after-write, `control_audit_log`, DB power/COP calibration editing, `sprsun set` CLI | Done (merged / PR #10) |
 | **4c — Control & Calibration UI** | Allowlist-gated Modbus Edit Mode + batch preview/confirm modal, independent DB power/COP calibration editor, live queue status & audit history | Done (merged / PR #11) |
 | **4d — UI Upgrade & Settings Extension** | Audit drawer auto-refresh, expanded verified register allowlist (`64` writable / `97` verified incl. `U12` Eco curve `X/Y`, `TIMER1` `HH:MM`, `U03` hysteresis, `U04` PID, `U08` pump ΔT, and `work_mode`/`pump_work_mode`/`fan_mode` enum `<select>` support) | Done (merged / PR #12, deployed) |
-| **4e — Auxiliary LAN Devices (Read-Only Tuya Telemetry via `aux`)** | Local LAN Tuya Protocol 3.3 read-only telemetry (`aux`) for Moes BHT-002 indoor thermostat & LSP-16DL DHW immersion heater plug, `004_aux_devices.sql`, read-only API & trapezoidal heater accounting, and UI integration | Offline-verified (ready for scoped `aux` + `api` deploy) |
+| **4e — Auxiliary LAN Devices (Read-Only Tuya Telemetry via `aux`)** | Local LAN Tuya Protocol 3.3 read-only telemetry (`aux`) for Moes BHT-002 indoor thermostat & LSP-16DL DHW immersion heater plug, `004_aux_devices.sql`, read-only API & trapezoidal heater accounting, and UI integration | Done (deployed) |
+| **4f — Smart Plug Control & Power Calibration** | Gated relay control for `dhw_heater_plug` (LSP-16DL), BL0937 power readout calibration (noise/offset/scale), and UI updates | Planned (deferred pending ≥14 days of `aux` baseline data) |
 | **5 — Analytics & AI Recommendations** | Analysis of ≥2–3 weeks of weather-enriched data, periodic reports, setpoint adjustment proposals with rationale (optional approval via 4c modal) | Planned |
